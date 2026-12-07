@@ -1,0 +1,736 @@
+'use strict';
+
+(() => {
+  const P = CuePhysics;
+  const R = CueRules;
+  const $ = id => document.getElementById(id);
+  const table = $('table');
+  const view = createCueView(table);
+  const wheel = $('wheel');
+  const spin = $('spin');
+  const room = $('room');
+  const native = window.CueAndroid;
+  const browserGuest = /^https?:$/.test(location.protocol) && location.pathname === '/play';
+  const modeNames = {pool: '中式八球', snooker: '斯诺克'};
+  const entryPages = ['home', 'choose-table', 'lan-setup', 'guest-entry'];
+  const shotDuration = 30_000;
+  const fullCircle = 2 * Math.PI;
+  const increment = .05 * Math.PI / 180;
+  let mode = 'pool';
+  let geometry = P.tableGeometry(mode);
+  let balls = P.rack(geometry);
+  let rules = R.newState();
+  let session = browserGuest ? 'guest' : 'practice';
+  let choice = 'practice';
+  let selectedMode = 'pool';
+  let screen = 'home';
+  let shot = null;
+  let remoteMoving = false;
+  let localAngle = Math.PI;
+  let power = .45;
+  let side = 0;
+  let top = 0;
+  let rimOffset = 0;
+  let previousTime = performance.now();
+  let accumulator = 0;
+  let lastPublication = 0;
+  let dirty = true;
+  let revision = 0;
+  let connected = false;
+  let networkBusy = false;
+  let guestRequest = false;
+  let guestToken = '';
+  let roomAddress = '';
+  let roomDetails = '';
+  let frameNumber = -1;
+  let lastFrame = 0;
+  let remoteReady = false;
+  let arrivalTime = 0;
+  let priorPositions = null;
+  let emergency = false;
+  let pauseVersion = 0;
+  let clockRemaining = shotDuration;
+  let deadline = null;
+  let lastBallList = '';
+
+  function networkSession() { return session === 'host' || session === 'guest'; }
+
+  function showScreen(next) {
+    screen = next;
+    $('game').hidden = next !== 'game';
+    $('entry').hidden = next === 'game';
+    for (const page of entryPages) $(page).hidden = next !== page;
+    dirty = true;
+  }
+
+  function controlsAllowed() {
+    if (screen !== 'game' || room.open || emergency || shot || remoteMoving || rules.winner !== null || networkBusy || guestRequest) return false;
+    if (session === 'host') return connected && rules.turn === 0;
+    if (session === 'guest') return connected && remoteReady && rules.turn === 1;
+    return true;
+  }
+
+  function canAim() { return controlsAllowed() && !rules.inHand; }
+
+  function showStatus() {
+    const sideControls = canAim();
+    for (const id of ['aim-left', 'aim-right', 'spin', 'center-hit', 'power', 'shoot']) $(id).disabled = !sideControls;
+    $('rack').disabled = session === 'guest' || shot !== null || networkBusy || emergency;
+    wheel.setAttribute('aria-disabled', String(!sideControls));
+    $('match-mode').textContent = modeNames[mode];
+    $('spec').textContent = `${geometry.w} × ${geometry.h} mm · 球径 ${geometry.r * 2} mm`;
+    const practice = session === 'practice';
+    const moving = Boolean(shot || remoteMoving);
+    const title = rules.winner !== null ? `玩家 ${rules.winner + 1} 获胜` : practice ? '自由练习' : `玩家 ${rules.turn + 1} 击球`;
+    $('turn').textContent = title;
+    let notice = rules.notice;
+    if (networkBusy) notice = '正在连接局域网房间…';
+    else if (emergency) notice = '对局已暂停';
+    else if (session === 'host' && !connected) notice = '房间等待玩家加入';
+    else if (session === 'guest' && (!connected || !remoteReady)) notice = '等待房主同步';
+    else if (moving) notice = '球在滚动…';
+    else if (rules.winner === null && !practice && mode === 'snooker' && !rules.inHand) {
+      notice = `${notice} · 目标 ${R.targetLabel(rules, balls)}`;
+    }
+    $('notice').textContent = notice;
+    for (let i = 0; i < 2; i++) {
+      const player = $(`player-${i}`);
+      player.hidden = practice;
+      player.classList.toggle('active', !practice && (rules.winner ?? rules.turn) === i);
+      const group = rules.groups[i];
+      $(`score-${i}`).textContent = practice ? '–' : mode === 'snooker' ? rules.score[i]
+        : group ? `${R.groupNames[group]} ${7 - R.countGroup(balls, group)}/7` : '未分组';
+    }
+    showBallLists(practice);
+    const showColors = !practice && mode === 'snooker' && rules.phase === 'color' && !moving && rules.winner === null;
+    const colorRow = $('colors');
+    colorRow.hidden = !showColors;
+    if (showColors) {
+      const selected = R.nominated(rules, balls);
+      for (const button of colorRow.querySelectorAll('button')) {
+        button.disabled = !controlsAllowed() || !R.available(balls, button.dataset.ball);
+        button.setAttribute('aria-pressed', String(button.dataset.ball === selected));
+      }
+    }
+    const activeRoom = networkSession();
+    const emergencyButton = $('emergency');
+    emergencyButton.hidden = !activeRoom;
+    emergencyButton.disabled = !connected || (session === 'guest' && !remoteReady) || guestRequest || room.open || rules.winner !== null;
+    emergencyButton.textContent = emergency ? '老师走了' : '老师来了';
+    emergencyButton.setAttribute('aria-pressed', String(emergency));
+    $('shot-clock').hidden = !activeRoom;
+    $('clock-label').textContent = emergency ? '已暂停' : moving ? '球在滚动' : '出杆倒计时';
+    drawClock(performance.now());
+    $('host').disabled = !native || activeRoom || networkBusy;
+    $('copy-link').hidden = session !== 'host' || !roomAddress;
+    $('join').disabled = !native || activeRoom || networkBusy;
+    $('address').disabled = !native || activeRoom || networkBusy;
+  }
+
+  function chip(id) {
+    const element = document.createElement('span');
+    element.className = 'ball-chip';
+    element.dataset.ball = id;
+    if (typeof id === 'number') {
+      const stripe = id > 8;
+      element.classList.toggle('stripe', stripe);
+      element.style.setProperty('--ball-color', P.COLORS[stripe ? id - 8 : id]);
+      element.setAttribute('aria-label', `${id} 号球`);
+      const number = document.createElement('i');
+      number.textContent = id;
+      element.append(number);
+    } else {
+      element.style.setProperty('--ball-color', P.COLORS[id]);
+      element.setAttribute('aria-label', id === 'red' ? '红球' : `${R.colorNames[id]}球`);
+    }
+    return element;
+  }
+
+  function showBallLists(practice) {
+    const onTable = balls.filter(b => !b.sunk && b.id !== 0).map(b => b.id);
+    const pool = mode === 'pool';
+    if (pool) onTable.sort((a, b) => a - b);
+    const shared = !pool || practice || !rules.groups[0];
+    const key = JSON.stringify([pool, practice, rules.groups, onTable]);
+    if (lastBallList === key) return;
+    lastBallList = key;
+    const common = $('shared-balls');
+    common.replaceChildren();
+    common.hidden = !shared;
+    for (let i = 0; i < 2; i++) {
+      const row = $(`balls-${i}`);
+      row.replaceChildren();
+      if (shared) continue;
+      const remaining = onTable.filter(id => R.group(id) === rules.groups[i]);
+      if (!remaining.length && onTable.includes(8)) remaining.push(8);
+      row.append(...remaining.map(chip));
+    }
+    if (!shared) return;
+    const caption = document.createElement('span');
+    caption.textContent = pool && !practice ? '未分组 · 台面剩球' : '台面剩球';
+    common.append(caption);
+    if (pool) {
+      common.append(...onTable.map(chip));
+    } else {
+      const reds = onTable.filter(id => id.startsWith('red-')).length;
+      if (reds) common.append(chip('red'), `×${reds}`);
+      common.append(...R.colorIds.filter(id => onTable.includes(id)).map(chip));
+    }
+    if (!onTable.length) common.append('已清台');
+  }
+
+  function setAngle(angle) {
+    localAngle = (angle % fullCircle + fullCircle) % fullCircle;
+    const degrees = Math.round(localAngle * 180 / Math.PI * 100) / 100 % 360;
+    $('angle').textContent = `${degrees.toFixed(2)}°`;
+    wheel.setAttribute('aria-valuenow', degrees);
+    wheel.setAttribute('aria-valuetext', `${degrees.toFixed(2)} 度`);
+    dirty = true;
+  }
+
+  function tune(steps) {
+    if (!canAim()) return;
+    rimOffset = (rimOffset + steps * 6) % 600;
+    wheel.style.setProperty('--wheel-shift', `${rimOffset}px`);
+    setAngle(localAngle + steps * increment);
+  }
+
+  function setSpin(x, y) {
+    const limit = Math.max(1, Math.hypot(x, y) / P.MAX_SPIN);
+    side = x / limit;
+    top = y / limit;
+    spin.style.setProperty('--spin-x', `${50 + side * 50}%`);
+    spin.style.setProperty('--spin-y', `${50 - top * 50}%`);
+    dirty = true;
+  }
+
+  function aimAtStart() {
+    const red = balls.find(b => b.id === 'red-14');
+    const cue = balls[0];
+    setAngle(red ? Math.atan2(red.y - cue.y, red.x - cue.x) : Math.PI);
+  }
+
+  function remainingTime(now) {
+    return deadline === null ? clockRemaining : P.clamp(deadline - now, 0, shotDuration);
+  }
+
+  function drawClock(now) {
+    if (!networkSession()) return;
+    const seconds = Math.ceil(remainingTime(now) / 1000);
+    const shown = rules.winner === null ? String(seconds) : '–';
+    if ($('clock-value').textContent !== shown) $('clock-value').textContent = shown;
+    const low = String(seconds <= 5 && deadline !== null);
+    if ($('shot-clock').dataset.low !== low) $('shot-clock').dataset.low = low;
+  }
+
+  function syncClock(now) {
+    if (session !== 'host') return false;
+    if (!connected || emergency || shot || rules.winner !== null) {
+      clockRemaining = remainingTime(now);
+      deadline = null;
+      return false;
+    }
+    if (deadline === null) deadline = now + clockRemaining;
+    if (deadline > now) return false;
+    R.timeOut(rules, balls, mode);
+    clockRemaining = shotDuration;
+    deadline = now + shotDuration;
+    setSpin(0, 0);
+    revision++;
+    showStatus();
+    publish();
+    return true;
+  }
+
+  function reset(newMode = mode) {
+    mode = newMode;
+    geometry = P.tableGeometry(mode);
+    balls = P.rack(geometry);
+    rules = R.newState();
+    shot = null;
+    remoteMoving = false;
+    accumulator = 0;
+    priorPositions = null;
+    emergency = false;
+    pauseVersion++;
+    clockRemaining = shotDuration;
+    deadline = null;
+    revision++;
+    aimAtStart();
+    setSpin(0, 0);
+    syncClock(performance.now());
+    showStatus();
+    publish();
+  }
+
+  function publish() {
+    if (session !== 'host' || !native) return;
+    lastPublication = performance.now();
+    native.publish(JSON.stringify({v: 1, frame: ++lastFrame, revision, mode, rules, moving: Boolean(shot),
+      emergency, pauseVersion, clockRemaining: remainingTime(lastPublication), clockRunning: deadline !== null,
+      balls: balls.map(b => [b.id, b.x, b.y, b.rotation, b.sunk])}));
+  }
+
+  function receiveFrame(frame) {
+    if (!frame || frame.v !== 1 || frameNumber >= frame.frame || !Array.isArray(frame.balls)) return;
+    const oldTurn = rules.turn;
+    const sameTable = frame.mode === mode;
+    frameNumber = frame.frame;
+    const now = performance.now();
+    clockRemaining = Number.isFinite(frame.clockRemaining) ? frame.clockRemaining : shotDuration;
+    deadline = frame.clockRunning ? now + clockRemaining : null;
+    if (sameTable && frame.revision === revision && frame.pauseVersion === pauseVersion && remoteReady && !remoteMoving && !frame.moving) return;
+    revision = frame.revision;
+    emergency = Boolean(frame.emergency);
+    pauseVersion = frame.pauseVersion;
+    mode = frame.mode;
+    if (!sameTable) geometry = P.tableGeometry(mode);
+    priorPositions = sameTable && frame.moving && remoteMoving ? balls : null;
+    arrivalTime = now;
+    balls = frame.balls.map(([id, x, y, rotation, sunk]) => ({id, x, y, rotation, sunk}));
+    rules = frame.rules;
+    remoteMoving = frame.moving;
+    remoteReady = true;
+    if (screen !== 'game') showScreen('game');
+    if (!sameTable || oldTurn !== rules.turn) setSpin(0, 0);
+    dirty = true;
+    showStatus();
+  }
+
+  function applyEmergency(action) {
+    if (session !== 'host' || !connected || rules.winner !== null || action.pauseVersion !== pauseVersion ||
+        typeof action.paused !== 'boolean' || action.paused === emergency) return false;
+    const now = performance.now();
+    syncClock(now);
+    emergency = action.paused;
+    pauseVersion++;
+    syncClock(now);
+    dirty = true;
+    showStatus();
+    publish();
+    return true;
+  }
+
+  function applyAction(action, actor) {
+    const now = performance.now();
+    syncClock(now);
+    if (action.revision !== revision || actor !== rules.turn || emergency || shot || rules.winner !== null) return false;
+    if (action.kind === 'shoot' && !rules.inHand) {
+      const values = [action.angle, action.power, action.side, action.top];
+      if (!values.every(Number.isFinite) || Math.abs(action.angle) > fullCircle || action.power < .01 || action.power > 1 ||
+          Math.hypot(action.side, action.top) > P.MAX_SPIN + .00001) return false;
+      shot = R.begin(rules, balls, mode);
+      accumulator = 0;
+      P.strike(geometry, balls[0], action.angle, action.power, action.side, action.top);
+      syncClock(now);
+    } else if (action.kind === 'place' && rules.inHand) {
+      if (![action.x, action.y].every(Number.isFinite) || !P.canPlace(geometry, balls, action.x, action.y, session !== 'practice')) {
+        rules.notice = mode === 'snooker' && session !== 'practice' ? '请在 D 区空位摆白球' : '请在台面空位摆白球';
+        showStatus();
+        publish();
+        return false;
+      }
+      Object.assign(balls[0], P.ball(0, action.x, action.y));
+      rules.inHand = false;
+      rules.notice = '白球已摆好';
+    } else if (action.kind === 'nominate' && mode === 'snooker' && rules.phase === 'color' &&
+        R.colorIds.includes(action.ball) && R.available(balls, action.ball)) {
+      rules.nomination = action.ball;
+    } else {
+      return false;
+    }
+    revision++;
+    dirty = true;
+    showStatus();
+    publish();
+    return true;
+  }
+
+  async function dispatch(action) {
+    const urgent = action.kind === 'emergency';
+    if (urgent ? $('emergency').disabled || !networkSession() : !controlsAllowed()) return;
+    if (!urgent) action.revision = revision;
+    if (session !== 'guest') {
+      if (urgent) applyEmergency(action);
+      else applyAction(action, rules.turn);
+      return;
+    }
+    guestRequest = true;
+    showStatus();
+    try {
+      const answer = await request('/room/action', 'POST', JSON.stringify(action));
+      if (answer.ok) await readFrame();
+      else throw Error('房间连接已失效');
+    } catch (error) {
+      rules.notice = error.message;
+      showStatus();
+    } finally {
+      guestRequest = false;
+      showStatus();
+    }
+  }
+
+  function chartFrame(now) {
+    const elapsed = Math.min(.05, (now - previousTime) / 1000);
+    previousTime = now;
+    syncClock(now);
+    drawClock(now);
+    const frozen = emergency || (room.open && !networkSession());
+    if (shot && !frozen) {
+      const previousPots = shot.potted.length;
+      accumulator += elapsed;
+      while (accumulator >= P.STEP && shot) {
+        accumulator -= P.STEP;
+        if (!P.step(geometry, balls, shot)) {
+          const oldTurn = rules.turn;
+          R.finish(geometry, rules, balls, shot, session === 'practice');
+          shot = null;
+          clockRemaining = shotDuration;
+          deadline = null;
+          syncClock(now);
+          if (oldTurn !== rules.turn) setSpin(0, 0);
+          revision++;
+          showStatus();
+          publish();
+        }
+      }
+      if (shot && shot.potted.length !== previousPots) showStatus();
+      dirty = true;
+      if (shot && now - lastPublication >= 55) publish();
+    }
+    if (session === 'host' && deadline !== null && now - lastPublication >= 240) publish();
+    if (screen === 'game' && (dirty || remoteMoving)) {
+      const aim = canAim() ? {angle: localAngle, side, power,
+        isLegal: id => session === 'practice' || R.firstBallLegal(rules, balls, mode, id)} : null;
+      const interpolation = P.clamp((now - arrivalTime) / 65, 0, 1);
+      const shownBalls = remoteMoving && priorPositions ? balls.map((b, i) => {
+        const prior = priorPositions[i];
+        return b.sunk || prior.sunk || b.id !== prior.id ? b : {...b,
+          x: prior.x + (b.x - prior.x) * interpolation, y: prior.y + (b.y - prior.y) * interpolation};
+      }) : balls;
+      view.draw(geometry, shownBalls, aim);
+      dirty = false;
+    }
+    requestAnimationFrame(chartFrame);
+  }
+
+  function bindDrag(element, start, move, end) {
+    let active = null;
+    element.addEventListener('pointerdown', event => {
+      if (active !== null || event.button !== 0 || !start(event)) return;
+      active = event.pointerId;
+      element.setPointerCapture(active);
+      event.preventDefault();
+    });
+    element.addEventListener('pointermove', event => {
+      if (event.pointerId === active) move(event);
+    });
+    function release(event) {
+      if (event.pointerId !== active) return;
+      active = null;
+      if (end && event.type === 'pointerup') end(event);
+    }
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) element.addEventListener(type, release);
+  }
+
+  function aimAt(event) {
+    const point = view.point(event);
+    const x = point.x - balls[0].x;
+    const y = point.y - balls[0].y;
+    if (Math.hypot(x, y) > geometry.r * .5) setAngle(Math.atan2(y, x));
+  }
+
+  let placing = false;
+  bindDrag(table, event => {
+    if (!controlsAllowed()) return false;
+    placing = rules.inHand;
+    if (!placing) aimAt(event);
+    return true;
+  }, event => {
+    if (!placing && canAim()) aimAt(event);
+  }, event => {
+    if (placing && rules.inHand) dispatch({kind: 'place', ...view.point(event)});
+  });
+
+  let wheelX = 0;
+  let remainder = 0;
+  bindDrag(wheel, event => {
+    if (!canAim()) return false;
+    wheelX = event.clientX;
+    remainder = 0;
+    return true;
+  }, event => {
+    remainder += event.clientX - wheelX;
+    wheelX = event.clientX;
+    const steps = Math.trunc(remainder / 4);
+    if (steps) {
+      remainder -= steps * 4;
+      tune(steps);
+    }
+  });
+  wheel.addEventListener('wheel', event => {
+    if (!canAim()) return;
+    event.preventDefault();
+    tune(Math.sign(event.deltaX || event.deltaY));
+  }, {passive: false});
+  wheel.addEventListener('keydown', event => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      tune(event.key === 'ArrowLeft' ? -1 : 1);
+    }
+  });
+  $('aim-left').onclick = () => tune(-1);
+  $('aim-right').onclick = () => tune(1);
+
+  function spinAt(event) {
+    const rect = spin.getBoundingClientRect();
+    setSpin((event.clientX - rect.left) / (rect.width / 2) - 1, 1 - (event.clientY - rect.top) / (rect.height / 2));
+  }
+  bindDrag(spin, event => {
+    if (!canAim()) return false;
+    spinAt(event);
+    return true;
+  }, event => { if (canAim()) spinAt(event); });
+  spin.addEventListener('keydown', event => {
+    const delta = {ArrowLeft: [-.06, 0], ArrowRight: [.06, 0], ArrowDown: [0, -.06], ArrowUp: [0, .06]}[event.key];
+    if (!delta || !canAim()) return;
+    event.preventDefault();
+    setSpin(side + delta[0], top + delta[1]);
+  });
+  $('center-hit').onclick = () => setSpin(0, 0);
+  $('power').oninput = event => {
+    power = Number(event.target.value) / 100;
+    $('power-value').textContent = `${event.target.value}%`;
+    dirty = true;
+  };
+  $('shoot').onclick = () => dispatch({kind: 'shoot', angle: localAngle, power, side, top});
+  $('rack').onclick = () => reset();
+  $('emergency').onclick = () => dispatch({kind: 'emergency', paused: !emergency, pauseVersion});
+
+  const colorRow = $('colors');
+  const caption = document.createElement('span');
+  caption.textContent = '指定彩球';
+  colorRow.append(caption);
+  for (const id of R.colorIds) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.ball = id;
+    const swatch = document.createElement('i');
+    swatch.style.setProperty('--color', P.COLORS[id]);
+    button.append(swatch, `${R.colorNames[id]}球`);
+    button.onclick = () => dispatch({kind: 'nominate', ball: id});
+    colorRow.append(button);
+  }
+
+  function networkStatus(text) { $('net-status').textContent = text; }
+
+  function selectLocal(nextSession, nextScreen) {
+    if (session === 'host') native.stopRoom();
+    connected = false;
+    networkBusy = false;
+    session = nextSession;
+    roomAddress = '';
+    roomDetails = '';
+    if (room.open) room.close();
+    networkStatus('');
+    showScreen(nextScreen);
+    reset(selectedMode);
+  }
+
+  for (const button of document.querySelectorAll('[data-session]')) button.onclick = () => {
+    choice = button.dataset.session;
+    showScreen('choose-table');
+  };
+  for (const button of document.querySelectorAll('[data-mode]')) button.onclick = () => {
+    selectedMode = button.dataset.mode;
+    if (choice === 'host') {
+      $('lobby-mode').textContent = modeNames[selectedMode];
+      networkStatus(native ? '' : '在 APK 内可以开房，也可以用浏览器打开房主分享的地址加入。');
+      showScreen('lan-setup');
+      showStatus();
+    } else selectLocal(choice, 'game');
+  };
+  for (const button of document.querySelectorAll('[data-back]')) button.onclick = () => {
+    if (!networkBusy) showScreen(button.dataset.back);
+  };
+
+  function showRoomDetails() {
+    const info = $('room-info');
+    info.hidden = !networkSession();
+    info.textContent = [roomDetails, '联机时用「老师来了」暂停双方倒计时。'].filter(Boolean).join('\n');
+  }
+
+  function openMenu() {
+    if (room.open) return;
+    showRoomDetails();
+    room.showModal();
+    dirty = true;
+    showStatus();
+  }
+
+  $('room-open').onclick = openMenu;
+  $('continue').onclick = () => room.close();
+  room.addEventListener('close', () => {
+    dirty = true;
+    showStatus();
+  });
+
+  window.cueBack = () => {
+    if (room.open) room.close();
+    else if (screen === 'game') openMenu();
+    else if (screen === 'choose-table') showScreen('home');
+    else if (screen === 'lan-setup') { if (!networkBusy) showScreen('choose-table'); }
+    else return false;
+    return true;
+  };
+
+  $('host').onclick = () => {
+    if (!native) return;
+    networkBusy = true;
+    showStatus();
+    networkStatus('正在开房…');
+    native.startRoom();
+  };
+
+  $('join').onclick = () => {
+    const address = $('address').value.trim();
+    if (!native || !native.joinRoom(address)) {
+      networkStatus('请输入房主显示的局域网 IPv4 地址，例如 192.168.1.23。');
+      return;
+    }
+    networkBusy = true;
+    showStatus();
+  };
+  $('address').onkeydown = event => { if (event.key === 'Enter' && !$('join').disabled) $('join').click(); };
+  $('copy-link').onclick = () => {
+    native.copyRoomLink(roomAddress);
+    $('room-info').textContent = `已复制浏览器加入地址\n${roomAddress}`;
+  };
+
+  function showGuestEntry(message) {
+    if (room.open) room.close();
+    connected = false;
+    networkBusy = false;
+    remoteReady = false;
+    remoteMoving = false;
+    deadline = null;
+    showScreen('guest-entry');
+    $('guest-status').textContent = message;
+    $('guest-rejoin').hidden = false;
+    showStatus();
+  }
+
+  $('guest-rejoin').onclick = () => location.reload();
+  $('disconnect').onclick = async () => {
+    if (browserGuest) {
+      const leaving = request('/room/leave', 'POST').catch(() => {});
+      guestToken = '';
+      try { sessionStorage.removeItem('cue-room'); } catch (_) { /* Storage is optional. */ }
+      showGuestEntry('已退出房间。');
+      await leaving;
+      if (navigator.userAgent.includes('QingtaiApk/')) location.href = 'qingtai://home';
+    } else {
+      selectLocal('practice', 'home');
+    }
+  };
+
+  window.cueNativeEvent = (type, value) => {
+    if (type === 'hosting') {
+      session = 'host';
+      networkBusy = false;
+      connected = false;
+      roomAddress = value[0] ? `http://${value[0]}:8765/play` : '';
+      roomDetails = value.length ? `房主 IP：${value.join(' 或 ')}\n浏览器加入：${roomAddress}`
+        : '房间已启动。请连接 Wi‑Fi 或开启热点，再查看手机的局域网 IPv4 地址。';
+      showScreen('game');
+      reset(selectedMode);
+      openMenu();
+    } else if (type === 'connected' && session === 'host') {
+      connected = true;
+      dirty = true;
+      syncClock(performance.now());
+      if (room.open) room.close();
+      showStatus();
+      publish();
+      showRoomDetails();
+    } else if (type === 'disconnected' && session === 'host') {
+      connected = false;
+      dirty = true;
+      syncClock(performance.now());
+      showStatus();
+      showRoomDetails();
+    } else if (type === 'action' && session === 'host' && connected) {
+      try {
+        const action = JSON.parse(value);
+        if (action.kind === 'emergency') applyEmergency(action);
+        else applyAction(action, 1);
+      } catch (_) { /* Ignore invalid game messages. */ }
+    } else if (type === 'error') {
+      networkBusy = false;
+      if (session === 'host') selectLocal('practice', 'lan-setup');
+      networkStatus(value);
+      showStatus();
+    }
+  };
+
+  async function request(path, method = 'GET', body) {
+    const headers = guestToken ? {'X-Room-Key': guestToken} : {};
+    if (body) headers['Content-Type'] = 'application/json';
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    try { return await fetch(path, {method, headers, body, signal: controller.signal, cache: 'no-store'}); }
+    finally { clearTimeout(timeout); }
+  }
+
+  async function readFrame() {
+    const response = await request('/room/frame');
+    if (response.status === 403) throw Error('房间已关闭或玩家席位已失效');
+    if (response.status === 200) {
+      const frame = await response.json();
+      if (connected) receiveFrame(frame);
+    }
+    else if (response.status !== 204) throw Error('无法同步房间');
+  }
+
+  async function joinBrowser() {
+    showScreen('guest-entry');
+    networkBusy = true;
+    showStatus();
+    try {
+      try { guestToken = sessionStorage.getItem('cue-room') || ''; } catch (_) { /* Storage may be disabled. */ }
+      const response = await request('/room/join', 'POST');
+      if (response.status === 409) throw Error('房间已有两位玩家');
+      if (!response.ok) throw Error('无法加入房间');
+      guestToken = await response.text();
+      try { sessionStorage.setItem('cue-room', guestToken); } catch (_) { /* Storage is optional. */ }
+      connected = true;
+      networkBusy = false;
+      showStatus();
+      let failures = 0;
+      const poll = async () => {
+        if (!guestToken || !connected) return;
+        try {
+          await readFrame();
+          failures = 0;
+        } catch (error) {
+          if (!connected) return;
+          failures++;
+          if (failures >= 4 || error.message.includes('失效')) {
+            showGuestEntry('房间已断开。确认房主仍在局域网内，再重新加入。');
+            return;
+          }
+        }
+        setTimeout(poll, 70);
+      };
+      poll();
+    } catch (error) {
+      showGuestEntry(`${error.message}，请确认地址和房间状态。`);
+    }
+  }
+
+  setAngle(Math.PI);
+  showStatus();
+  window.addEventListener('resize', () => { dirty = true; });
+  requestAnimationFrame(chartFrame);
+  if (browserGuest) joinBrowser();
+})();

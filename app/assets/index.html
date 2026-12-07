@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>青台 · 台球</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="physics.js"></script>
+  <script defer src="rules.js"></script>
+  <script defer src="view.js"></script>
+  <script defer src="game.js"></script>
+</head>
+<body>
+  <section class="entry" id="entry" aria-label="青台菜单">
+    <header class="entry-brand"><span class="brand-ball" aria-hidden="true">8</span><span>青台</span></header>
+    <section class="entry-page" id="home">
+      <h1>选择玩法</h1>
+      <div class="entry-choices">
+        <button type="button" data-session="local"><strong>同机双人对抗</strong><small>两个人轮流出杆</small></button>
+        <button type="button" data-session="practice"><strong>自由练习</strong><small>单人练球和走位</small></button>
+        <button type="button" data-session="host"><strong>局域网跨机组队</strong><small>两台设备，各自操作</small></button>
+      </div>
+    </section>
+    <section class="entry-page" id="choose-table" hidden>
+      <button class="entry-back" type="button" data-back="home">‹ 返回玩法</button>
+      <h1>选择台球种类</h1>
+      <div class="entry-choices">
+        <button type="button" data-mode="pool"><strong>中式八球</strong><small>全色、花色与黑八</small></button>
+        <button type="button" data-mode="snooker"><strong>斯诺克</strong><small>15 颗红球，红彩交替</small></button>
+      </div>
+    </section>
+    <section class="entry-page" id="lan-setup" hidden>
+      <button class="entry-back" type="button" data-back="choose-table">‹ 返回球种</button>
+      <h1>局域网房间</h1>
+      <div class="entry-connection">
+        <div>
+          <strong id="lobby-mode"></strong>
+          <p>两台设备连同一个 Wi‑Fi 或热点。加入时使用房主选定的球种。</p>
+          <button id="host" type="button">本机开房</button>
+        </div>
+        <div>
+          <label for="address">房主 IP</label>
+          <div class="join-row"><input id="address" type="text" inputmode="decimal" placeholder="例如 192.168.1.23" maxlength="15" autocomplete="off"><button id="join" type="button">加入</button></div>
+        </div>
+      </div>
+      <p id="net-status" role="status"></p>
+    </section>
+    <section class="entry-page" id="guest-entry" hidden>
+      <h1>局域网房间</h1>
+      <p id="guest-status" role="status">正在加入房间…</p>
+      <button type="button" id="guest-rejoin" hidden>重新加入</button>
+    </section>
+  </section>
+  <main class="game" id="game" hidden>
+    <header class="topbar">
+      <div class="brand"><span class="brand-ball" aria-hidden="true">8</span><strong id="match-mode">中式八球</strong></div>
+      <div class="shot-clock" id="shot-clock" hidden><span id="clock-label">出杆倒计时</span><output id="clock-value" aria-live="off">30</output><span>秒</span></div>
+      <div class="top-actions">
+        <button class="emergency-button" id="emergency" type="button" aria-pressed="false" hidden>老师来了</button>
+        <button class="room-button" id="room-open" type="button">暂停</button>
+      </div>
+    </header>
+    <section class="table-panel" aria-label="球台与比分">
+      <div class="scoreboard">
+        <div class="player" id="player-0"><div class="player-line"><span>玩家 1</span><b id="score-0">–</b></div><div class="ball-list" id="balls-0" aria-label="玩家 1 剩余球"></div></div>
+        <div class="status"><strong id="turn">自由练习</strong><span id="notice" role="status">拖动台面改变瞄准方向</span></div>
+        <div class="player" id="player-1"><div class="player-line"><b id="score-1">–</b><span>玩家 2</span></div><div class="ball-list" id="balls-1" aria-label="玩家 2 剩余球"></div></div>
+      </div>
+      <div class="shared-balls" id="shared-balls"></div>
+      <div class="table-stage"><canvas id="table" aria-label="俯视球台，拖动瞄准"></canvas></div>
+      <div class="table-footer"><span id="spec"></span><button id="rack" type="button">重新摆球</button></div>
+    </section>
+    <aside class="controls" aria-label="击球控制">
+      <div class="aim-section">
+        <div class="panel-label"><span>瞄准微调</span><output id="angle">0.00°</output></div>
+        <div class="wheel-controls">
+          <button type="button" id="aim-left" aria-label="逆时针微调 0.05 度">−</button>
+          <div class="wheel" id="wheel" tabindex="0" role="slider" aria-label="瞄准微调滚轮" aria-description="左右拖动，或用方向键微调" aria-valuemin="0" aria-valuemax="360" aria-valuenow="0" aria-valuetext="0.00 度">
+            <div class="wheel-ridges"></div><div class="wheel-marker"></div>
+          </div>
+          <button type="button" id="aim-right" aria-label="顺时针微调 0.05 度">+</button>
+        </div>
+        <p class="hint">滑动滚轮 · 每格 0.05°</p>
+      </div>
+      <div class="spin-section">
+        <div class="panel-label"><span>白球击点</span><button id="center-hit" class="small" type="button">回中</button></div>
+        <button type="button" id="spin" class="spin-ball" aria-label="白球击点，拖动选择加塞位置"><i></i></button>
+      </div>
+      <label class="power-section">
+        <span class="panel-label"><span>力度</span><output id="power-value">45%</output></span>
+        <input id="power" aria-label="击球力度" type="range" min="1" max="100" value="45">
+      </label>
+      <button id="shoot" type="button" class="primary">出杆</button>
+    </aside>
+    <div id="colors" class="colors" hidden aria-label="指定斯诺克彩球"></div>
+  </main>
+  <dialog id="room" aria-labelledby="room-title">
+    <form method="dialog" class="room-title"><h2 id="room-title">暂停菜单</h2><button aria-label="关闭" value="close">×</button></form>
+    <p id="room-info" class="room-info" hidden></p>
+    <div class="room-actions"><button id="continue" type="button">返回球台</button><button id="copy-link" type="button" hidden>复制房间地址</button><button id="disconnect" type="button">退出房间</button></div>
+  </dialog>
+</body>
+</html>
