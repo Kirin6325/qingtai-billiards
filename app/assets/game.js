@@ -14,6 +14,7 @@
   const modeNames = {pool: '中式八球', snooker: '斯诺克'};
   const entryPages = ['home', 'choose-table', 'lan-setup', 'guest-entry'];
   const shotDuration = 30_000;
+  const aimInterval = 70;
   const fullCircle = 2 * Math.PI;
   const increment = .05 * Math.PI / 180;
   let mode = 'pool';
@@ -52,6 +53,11 @@
   let clockRemaining = shotDuration;
   let deadline = null;
   let lastBallList = '';
+  let remoteAim = null;
+  let publishedAim = null;
+  let lastGuestAim = null;
+  let lastAimRequest = -Infinity;
+  let sendingAim = false;
 
   function networkSession() { return session === 'host' || session === 'guest'; }
 
@@ -71,6 +77,35 @@
   }
 
   function canAim() { return controlsAllowed() && !rules.inHand; }
+
+  function localAim() { return {angle: localAngle, side, power}; }
+
+  function sameAim(a, b) {
+    return a === b || Boolean(a && b && a.angle === b.angle && a.side === b.side && a.power === b.power);
+  }
+
+  function validAim(aim) {
+    return aim && [aim.angle, aim.side, aim.power].every(Number.isFinite) && aim.angle >= 0 && aim.angle < fullCircle
+      && Math.abs(aim.side) <= P.MAX_SPIN + .00001 && aim.power >= .01 && aim.power <= 1;
+  }
+
+  function roomCanShowAim() {
+    return connected && !emergency && !shot && !remoteMoving && rules.winner === null && !rules.inHand && !balls[0].sunk;
+  }
+
+  function currentRoomAim() {
+    if (!roomCanShowAim()) return null;
+    if (rules.turn === 0) return localAim();
+    return remoteAim?.revision === revision && remoteAim.pauseVersion === pauseVersion ? remoteAim : null;
+  }
+
+  function displayedAim() {
+    if (canAim()) return localAim();
+    if (!roomCanShowAim()) return null;
+    if (session === 'host' && rules.turn === 1) return currentRoomAim();
+    if (session === 'guest' && remoteReady && rules.turn === 0) return remoteAim;
+    return null;
+  }
 
   function showStatus() {
     const sideControls = canAim();
@@ -251,6 +286,7 @@
     remoteMoving = false;
     accumulator = 0;
     priorPositions = null;
+    remoteAim = null;
     emergency = false;
     pauseVersion++;
     clockRemaining = shotDuration;
@@ -266,8 +302,10 @@
   function publish() {
     if (session !== 'host' || !native) return;
     lastPublication = performance.now();
+    publishedAim = currentRoomAim();
     native.publish(JSON.stringify({v: 1, frame: ++lastFrame, revision, mode, rules, moving: Boolean(shot),
       emergency, pauseVersion, clockRemaining: remainingTime(lastPublication), clockRunning: deadline !== null,
+      aim: publishedAim ? {angle: publishedAim.angle, side: publishedAim.side, power: publishedAim.power} : null,
       balls: balls.map(b => [b.id, b.x, b.y, b.rotation, b.sunk])}));
   }
 
@@ -279,6 +317,9 @@
     const now = performance.now();
     clockRemaining = Number.isFinite(frame.clockRemaining) ? frame.clockRemaining : shotDuration;
     deadline = frame.clockRunning ? now + clockRemaining : null;
+    const aim = validAim(frame.aim) ? frame.aim : null;
+    if (!sameAim(aim, remoteAim)) dirty = true;
+    remoteAim = aim;
     if (sameTable && frame.revision === revision && frame.pauseVersion === pauseVersion && remoteReady && !remoteMoving && !frame.moving) return;
     revision = frame.revision;
     emergency = Boolean(frame.emergency);
@@ -370,6 +411,25 @@
     }
   }
 
+  async function sendGuestAim(now) {
+    if (sendingAim || now - lastAimRequest < aimInterval || !canAim()) return;
+    const aim = {kind: 'aim', revision, pauseVersion, ...localAim()};
+    if (lastGuestAim?.revision === revision && lastGuestAim.pauseVersion === pauseVersion && sameAim(aim, lastGuestAim)) return;
+    sendingAim = true;
+    lastAimRequest = now;
+    try {
+      const response = await request('/room/action', 'POST', JSON.stringify(aim));
+      if (response.ok) lastGuestAim = aim;
+    } catch (_) { /* A missed preview will be retried without locking the shot controls. */ }
+    finally { sendingAim = false; }
+  }
+
+  function receiveGuestAim(action) {
+    if (rules.turn !== 1 || !roomCanShowAim() || action.revision !== revision || action.pauseVersion !== pauseVersion || !validAim(action)) return;
+    remoteAim = action;
+    dirty = true;
+  }
+
   function chartFrame(now) {
     const elapsed = Math.min(.05, (now - previousTime) / 1000);
     previousTime = now;
@@ -398,17 +458,19 @@
       dirty = true;
       if (shot && now - lastPublication >= 55) publish();
     }
-    if (session === 'host' && deadline !== null && now - lastPublication >= 240) publish();
+    if (session === 'host' && ((now - lastPublication >= aimInterval && !sameAim(currentRoomAim(), publishedAim))
+        || (deadline !== null && now - lastPublication >= 240))) publish();
+    if (session === 'guest') sendGuestAim(now);
     if (screen === 'game' && (dirty || remoteMoving)) {
-      const aim = canAim() ? {angle: localAngle, side, power,
-        isLegal: id => session === 'practice' || R.firstBallLegal(rules, balls, mode, id)} : null;
+      const aim = displayedAim();
+      const guide = aim ? {...aim, isLegal: id => session === 'practice' || R.firstBallLegal(rules, balls, mode, id)} : null;
       const interpolation = P.clamp((now - arrivalTime) / 65, 0, 1);
       const shownBalls = remoteMoving && priorPositions ? balls.map((b, i) => {
         const prior = priorPositions[i];
         return b.sunk || prior.sunk || b.id !== prior.id ? b : {...b,
           x: prior.x + (b.x - prior.x) * interpolation, y: prior.y + (b.y - prior.y) * interpolation};
       }) : balls;
-      view.draw(geometry, shownBalls, aim);
+      view.draw(geometry, shownBalls, guide);
       dirty = false;
     }
     requestAnimationFrame(chartFrame);
@@ -662,6 +724,7 @@
       showRoomDetails();
     } else if (type === 'disconnected' && session === 'host') {
       connected = false;
+      remoteAim = null;
       dirty = true;
       syncClock(performance.now());
       showStatus();
@@ -670,6 +733,7 @@
       try {
         const action = JSON.parse(value);
         if (action.kind === 'emergency') applyEmergency(action);
+        else if (action.kind === 'aim') receiveGuestAim(action);
         else applyAction(action, 1);
       } catch (_) { /* Ignore invalid game messages. */ }
     } else if (type === 'error') {
