@@ -10,7 +10,7 @@ $version = $manifest.DocumentElement.GetAttribute('versionName', 'http://schemas
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'The manifest must contain a numeric versionName such as 0.2.0.' }
 $apk = "Qingtai-$version.apk"
 $cache = Join-Path $env:LOCALAPPDATA 'CueRoomBuild'
-$stage = Join-Path $cache 'work'
+$stage = Join-Path $cache ("work-" + [Guid]::NewGuid().ToString('N'))
 $androidJar = @((Join-Path $Sdk 'platforms\android-35\android.jar'), (Join-Path $Sdk 'android-35\android.jar')) |
     Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 $buildTools = @((Join-Path $Sdk 'build-tools\35.0.0'), (Join-Path $Sdk 'android-15')) |
@@ -61,4 +61,11 @@ try {
     New-Item -ItemType Directory -Path $dist -Force | Out-Null
     Copy-Item -LiteralPath $apk -Destination $dist -Force
     Get-Item -LiteralPath (Join-Path $dist $apk) | Select-Object FullName,Length
-} finally { Pop-Location }
+} finally {
+    Pop-Location
+    $resolvedCache = (Resolve-Path -LiteralPath $cache).ProviderPath.TrimEnd('\') + '\'
+    $resolvedStage = (Resolve-Path -LiteralPath $stage).ProviderPath
+    if ($resolvedStage.StartsWith($resolvedCache, [StringComparison]::OrdinalIgnoreCase)) {
+        Remove-Item -LiteralPath $resolvedStage -Recurse -Force
+    }
+}

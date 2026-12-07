@@ -24,7 +24,6 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import org.json.JSONException;
 
 final class InAppUpdater {
     static final int INSTALL_PERMISSION_REQUEST = 720;
@@ -36,13 +35,13 @@ final class InAppUpdater {
     private final PackageInfo installed;
     private final File cached;
     private final SharedPreferences settings;
-    private final GitHubUpdates github = new GitHubUpdates("Kirin6325/qingtai-billiards");
+    private final ReleaseUpdates updates = new ReleaseUpdates();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private GitHubUpdates.Candidate candidate;
+    private ReleaseUpdates.Candidate candidate;
     private boolean busy;
     private boolean ready;
     private boolean closed;
-    private String status = "可从 GitHub 检查最新版。";
+    private String status = "优先从 Gitee 检查更新，失败时会尝试 GitHub。";
     private AlertDialog dialog;
     private TextView statusView;
     private Button checkButton;
@@ -97,7 +96,8 @@ final class InAppUpdater {
             if (ready && cached.isFile()) startInstaller();
             else download(true);
         });
-        button(body, "在浏览器打开发布页", view -> openReleasePage());
+        button(body, "在浏览器打开 Gitee 发布页", view -> openReleasePage(ReleaseUpdates.Source.GITEE));
+        button(body, "在浏览器打开 GitHub 发布页", view -> openReleasePage(ReleaseUpdates.Source.GITHUB));
         dialog = new AlertDialog.Builder(activity).setTitle("软件更新").setView(scroll)
             .setNegativeButton("关闭", null).create();
         dialog.setOnDismissListener(ignored -> {
@@ -121,23 +121,23 @@ final class InAppUpdater {
     private void check() {
         if (closed || busy) return;
         busy = true;
-        status = "正在检查 GitHub 发布版本…";
+        status = "正在检查发布版本…";
         settings.edit().putLong(LAST_CHECK, System.currentTimeMillis()).apply();
         refresh();
         worker.execute(() -> {
             try {
-                GitHubUpdates.Candidate latest = github.latest(installedVersion());
-                boolean availableOnDisk = latest != null && GitHubUpdates.matches(cached, latest);
+                ReleaseUpdates.Candidate latest = updates.latest(installedVersion());
+                boolean availableOnDisk = latest != null && ReleaseUpdates.matches(cached, latest);
                 if (availableOnDisk) verifyPackage(cached, latest);
                 complete(() -> {
                     candidate = latest;
                     ready = availableOnDisk;
-                    status = latest == null ? "已是最新版。" : "发现新版  v" + latest.version
+                    status = latest == null ? "已是最新版。" : latest.source.label + " 有新版  v" + latest.version
                         + (ready ? "，已下载，等待安装。" : "。安装时需要确认系统提示。");
                     refresh();
                     if (latest != null && !ready && settings.getBoolean(AUTO_DOWNLOAD, false)) download(false);
                 });
-            } catch (IOException | JSONException | RuntimeException failure) {
+            } catch (IOException | RuntimeException failure) {
                 fail(failure, "暂时无法检查更新。联网后可手动重试。");
             }
         });
@@ -145,7 +145,7 @@ final class InAppUpdater {
 
     private void download(boolean installWhenReady) {
         if (closed || busy || candidate == null) return;
-        GitHubUpdates.Candidate release = candidate;
+        ReleaseUpdates.Candidate release = candidate;
         busy = true;
         ready = false;
         status = "正在下载并校验  v" + release.version + "…";
@@ -153,17 +153,19 @@ final class InAppUpdater {
         worker.execute(() -> {
             File temporary = null;
             try {
-                if (!GitHubUpdates.matches(cached, release)) {
+                ReleaseUpdates.Source downloadedFrom = null;
+                if (!ReleaseUpdates.matches(cached, release)) {
                     temporary = File.createTempFile("qingtai-update-", ".apk", cached.getParentFile());
-                    github.download(release, temporary);
+                    downloadedFrom = updates.download(release, temporary);
                     verifyPackage(temporary, release);
                     if (!temporary.renameTo(cached)) throw new IOException("Unable to store the APK");
                 } else {
                     verifyPackage(cached, release);
                 }
+                String source = downloadedFrom == null ? "" : "（" + downloadedFrom.label + "）";
                 complete(() -> {
                     ready = true;
-                    status = "v" + release.version + " 已下载并通过校验。";
+                    status = "v" + release.version + " 已下载并通过校验" + source + "。";
                     refresh();
                     if (installWhenReady && dialog != null && dialog.isShowing()) startInstaller();
                 });
@@ -175,15 +177,15 @@ final class InAppUpdater {
         });
     }
 
-    private void verifyPackage(File file, GitHubUpdates.Candidate release) throws IOException {
+    private void verifyPackage(File file, ReleaseUpdates.Candidate release) throws IOException {
         PackageInfo update = packages.getPackageArchiveInfo(file.getAbsolutePath(), signatureFlags());
         if (update == null || !installed.packageName.equals(update.packageName) || !release.version.equals(update.versionName)
             || versionCode(update) <= versionCode(installed)) {
-            throw new GitHubUpdates.UpdateFailure("下载的安装包不适用于当前版本。");
+            throw new ReleaseUpdates.UpdateFailure("下载的安装包不适用于当前版本。");
         }
         Set<Signature> trusted = signatures(installed);
         if (trusted.isEmpty() || !trusted.equals(signatures(update))) {
-            throw new GitHubUpdates.UpdateFailure("安装包签名与当前应用不一致，无法升级。");
+            throw new ReleaseUpdates.UpdateFailure("安装包签名与当前应用不一致，无法升级。");
         }
     }
 
@@ -228,18 +230,18 @@ final class InAppUpdater {
         }
     }
 
-    private void openReleasePage() {
+    private void openReleasePage(ReleaseUpdates.Source source) {
         try {
-            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(github.releasesPage())));
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(source.releasesPage())));
         } catch (ActivityNotFoundException | SecurityException unavailable) {
-            status = "用设备浏览器打开：" + github.releasesPage();
+            status = "用设备浏览器打开 " + source.releasesPage();
             refresh();
         }
     }
 
     private void fail(Exception failure, String fallback) {
         complete(() -> {
-            status = failure instanceof GitHubUpdates.UpdateFailure ? failure.getMessage() : fallback;
+            status = failure instanceof ReleaseUpdates.UpdateFailure ? failure.getMessage() : fallback;
             refresh();
         });
     }

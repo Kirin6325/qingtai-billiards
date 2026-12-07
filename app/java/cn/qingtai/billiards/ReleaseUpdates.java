@@ -12,29 +12,55 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-final class GitHubUpdates {
-    private static final String API_HOST = "api.github.com";
+final class ReleaseUpdates {
     private static final String VERSION = "(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}";
     private static final int MAX_APK_BYTES = 32 * 1024 * 1024;
-    private final String repository;
+    private static final Pattern GITEE_CHECKSUM = Pattern.compile("(?m)^<!-- qingtai-apk: ([0-9]{1,9}) ([a-f0-9]{64}) -->\\r?$");
 
-    GitHubUpdates(String repository) {
-        if (!repository.matches("[A-Za-z0-9-]+/[A-Za-z0-9_.-]+") || repository.endsWith("/.") || repository.endsWith("/..")) {
-            throw new IllegalArgumentException("Invalid GitHub repository");
+    enum Source {
+        GITEE("Gitee", "https://gitee.com", "https://gitee.com/api/v5", "gsn6325/qingtai-billiards"),
+        GITHUB("GitHub", "https://github.com", "https://api.github.com", "Kirin6325/qingtai-billiards");
+
+        final String label;
+        final String webRoot;
+        final String apiRoot;
+        final String repository;
+
+        Source(String label, String webRoot, String apiRoot, String repository) {
+            this.label = label;
+            this.webRoot = webRoot;
+            this.apiRoot = apiRoot;
+            this.repository = repository;
         }
-        this.repository = repository;
+
+        String releasesPage() { return webRoot + "/" + repository + "/releases/latest"; }
     }
 
-    String releasesPage() { return "https://github.com/" + repository + "/releases/latest"; }
+    Candidate latest(String installedVersion) throws IOException {
+        try {
+            return latest(Source.GITEE, installedVersion);
+        } catch (IOException | JSONException unavailable) {
+            try {
+                return latest(Source.GITHUB, installedVersion);
+            } catch (IOException | JSONException backupFailed) {
+                UpdateFailure failure = new UpdateFailure("暂时无法从 Gitee 和 GitHub 检查更新，请联网后重试。");
+                failure.addSuppressed(unavailable);
+                failure.addSuppressed(backupFailed);
+                throw failure;
+            }
+        }
+    }
 
-    Candidate latest(String installedVersion) throws IOException, JSONException {
-        HttpsURLConnection connection = open(new URL("https://" + API_HOST + "/repos/" + repository + "/releases/latest"),
-            "application/vnd.github+json", false);
+    Candidate latest(Source source, String installedVersion) throws IOException, JSONException {
+        String accept = source == Source.GITHUB ? "application/vnd.github+json" : "application/json";
+        HttpsURLConnection connection = open(source, new URL(source.apiRoot + "/repos/" + source.repository + "/releases/latest"), accept, false);
         JSONObject release;
         try (InputStream input = connection.getInputStream(); ByteArrayOutputStream json = new ByteArrayOutputStream()) {
             copy(input, json, 512 * 1024, null);
@@ -42,10 +68,10 @@ final class GitHubUpdates {
         } finally {
             connection.disconnect();
         }
-        return selectRelease(release, installedVersion);
+        return selectRelease(source, release, installedVersion);
     }
 
-    Candidate selectRelease(JSONObject release, String installedVersion) throws IOException, JSONException {
+    Candidate selectRelease(Source source, JSONObject release, String installedVersion) throws IOException, JSONException {
         String tag = release.getString("tag_name");
         if (release.optBoolean("draft") || release.optBoolean("prerelease") || !tag.matches("v" + VERSION)) {
             throw new UpdateFailure("这份发布不是可安装的正式版本。");
@@ -56,15 +82,26 @@ final class GitHubUpdates {
         JSONArray assets = release.getJSONArray("assets");
         for (int i = 0; i < assets.length(); i++) {
             JSONObject asset = assets.getJSONObject(i);
-            if (!filename.equals(asset.optString("name")) || !"uploaded".equals(asset.optString("state"))) continue;
+            if (!filename.equals(asset.optString("name"))) continue;
+            if (source == Source.GITEE) return giteeCandidate(release.optString("body"), version);
+            if (!"uploaded".equals(asset.optString("state"))) continue;
             String digest = asset.optString("digest");
             long size = asset.optLong("size", -1);
             if (!digest.matches("sha256:[0-9a-fA-F]{64}") || size <= 0 || size > MAX_APK_BYTES) {
                 throw new UpdateFailure("发布包缺少有效的校验信息或大小超出限制。");
             }
-            return new Candidate(version, size, digest.substring(7).toLowerCase(Locale.ROOT));
+            return new Candidate(source, version, size, digest.substring(7).toLowerCase(Locale.ROOT));
         }
         throw new UpdateFailure("这个版本的 APK 还没有上传完成。");
+    }
+
+    private static Candidate giteeCandidate(String body, String version) throws IOException {
+        Matcher match = GITEE_CHECKSUM.matcher(body);
+        if (!match.find()) throw new UpdateFailure("Gitee 的安装包还在同步校验信息。");
+        int size = Integer.parseInt(match.group(1));
+        String digest = match.group(2);
+        if (size <= 0 || size > MAX_APK_BYTES || match.find()) throw new UpdateFailure("Gitee 的安装包校验信息无效。");
+        return new Candidate(Source.GITEE, version, size, digest);
     }
 
     private static int compareVersions(String left, String right) throws IOException {
@@ -78,9 +115,26 @@ final class GitHubUpdates {
         return 0;
     }
 
-    void download(Candidate release, File destination) throws IOException {
-        URL url = new URL("https://github.com/" + repository + "/releases/download/v" + release.version + "/Qingtai-" + release.version + ".apk");
-        HttpsURLConnection connection = open(url, "application/octet-stream", true);
+    Source download(Candidate release, File destination) throws IOException {
+        try {
+            downloadFrom(release.source, release, destination);
+            return release.source;
+        } catch (IOException unavailable) {
+            if (release.source == Source.GITHUB) throw unavailable;
+            try {
+                downloadFrom(Source.GITHUB, release, destination);
+                return Source.GITHUB;
+            } catch (IOException backupFailed) {
+                backupFailed.addSuppressed(unavailable);
+                throw backupFailed;
+            }
+        }
+    }
+
+    private void downloadFrom(Source source, Candidate release, File destination) throws IOException {
+        String path = "/releases/download/v" + release.version + "/Qingtai-" + release.version + ".apk";
+        URL url = new URL(source.webRoot + "/" + source.repository + path);
+        HttpsURLConnection connection = open(source, url, "application/octet-stream", true);
         MessageDigest digest = sha256();
         try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(destination)) {
             long size = copy(input, output, release.size, digest);
@@ -100,22 +154,21 @@ final class GitHubUpdates {
         }
     }
 
-    private HttpsURLConnection open(URL initial, String accept, boolean download) throws IOException {
+    private HttpsURLConnection open(Source source, URL initial, String accept, boolean download) throws IOException {
         URL url = initial;
         for (int redirect = 0; redirect <= 5; redirect++) {
             String host = url.getHost().toLowerCase(Locale.ROOT);
-            boolean api = API_HOST.equals(host);
-            if (!allowedHost(host, download) || !"https".equalsIgnoreCase(url.getProtocol()) || url.getUserInfo() != null
+            if (!allowedHost(source, host, download) || !"https".equalsIgnoreCase(url.getProtocol()) || url.getUserInfo() != null
                 || (url.getPort() != -1 && url.getPort() != 443)) {
-                throw new UpdateFailure("更新地址不属于 GitHub 的 HTTPS 下载服务。");
+                throw new UpdateFailure("更新地址不属于 " + source.label + " 的 HTTPS 下载服务。");
             }
             HttpsURLConnection connection = (HttpsURLConnection)url.openConnection();
             connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(10_000);
-            connection.setReadTimeout(15_000);
+            connection.setConnectTimeout(source == Source.GITEE ? 5000 : 10_000);
+            connection.setReadTimeout(source == Source.GITEE ? 9000 : 15_000);
             connection.setRequestProperty("Accept", accept);
             connection.setRequestProperty("User-Agent", "Qingtai-Android-Updater");
-            if (api) connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+            if ("api.github.com".equals(host)) connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
             boolean keep = false;
             try {
                 int code = connection.getResponseCode();
@@ -125,24 +178,25 @@ final class GitHubUpdates {
                 }
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String location = connection.getHeaderField("Location");
-                    if (location == null) throw new UpdateFailure("GitHub 下载重定向缺少地址。");
+                    if (location == null) throw new UpdateFailure(source.label + " 下载重定向缺少地址。");
                     url = new URL(url, location);
                 } else if (code == 429 || "0".equals(connection.getHeaderField("X-RateLimit-Remaining"))) {
-                    throw new UpdateFailure("GitHub 请求暂时受限，请稍后重试。");
+                    throw new UpdateFailure(source.label + " 请求暂时受限，请稍后重试。");
                 } else if (code == 404) {
-                    throw new UpdateFailure("GitHub 上暂时没有可读取的发布版本。");
+                    throw new UpdateFailure(source.label + " 上暂时没有可读取的发布版本。");
                 } else {
-                    throw new UpdateFailure("GitHub 返回 HTTP " + code + "，请稍后重试。");
+                    throw new UpdateFailure(source.label + " 返回 HTTP " + code + "，请稍后重试。");
                 }
             } finally {
                 if (!keep) connection.disconnect();
             }
         }
-        throw new UpdateFailure("GitHub 下载重定向次数过多。");
+        throw new UpdateFailure(source.label + " 下载重定向次数过多。");
     }
 
-    private static boolean allowedHost(String host, boolean download) {
-        return API_HOST.equals(host) || download && ("github.com".equals(host) || "release-assets.githubusercontent.com".equals(host)
+    private static boolean allowedHost(Source source, String host, boolean download) {
+        if (source == Source.GITEE) return "gitee.com".equals(host) || download && "foruda.gitee.com".equals(host);
+        return "api.github.com".equals(host) || download && ("github.com".equals(host) || "release-assets.githubusercontent.com".equals(host)
             || "objects.githubusercontent.com".equals(host) || "github-releases.githubusercontent.com".equals(host));
     }
 
@@ -171,11 +225,13 @@ final class GitHubUpdates {
     }
 
     static final class Candidate {
+        final Source source;
         final String version;
         final long size;
         final String digest;
 
-        Candidate(String version, long size, String digest) {
+        Candidate(Source source, String version, long size, String digest) {
+            this.source = source;
             this.version = version;
             this.size = size;
             this.digest = digest;
