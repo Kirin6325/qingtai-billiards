@@ -67,6 +67,7 @@
     $('entry').hidden = next === 'game';
     for (const page of entryPages) $(page).hidden = next !== page;
     dirty = true;
+    native?.setUpdateHome?.(next === 'home');
   }
 
   function controlsAllowed() {
@@ -632,6 +633,7 @@
 
   $('room-open').onclick = openMenu;
   $('update-open').onclick = () => native?.openUpdates();
+  window.cueReportUpdateHome = () => native?.setUpdateHome?.(screen === 'home');
   window.cueUpdateBadge = (installed, available, ready) => {
     const button = $('update-open');
     button.hidden = typeof native?.openUpdates !== 'function';

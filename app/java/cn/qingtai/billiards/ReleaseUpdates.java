@@ -23,6 +23,8 @@ final class ReleaseUpdates {
     private static final String VERSION = "(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}";
     private static final int MAX_APK_BYTES = 32 * 1024 * 1024;
     private static final Pattern GITEE_CHECKSUM = Pattern.compile("(?m)^<!-- qingtai-apk: ([0-9]{1,9}) ([a-f0-9]{64}) -->\\r?$");
+    private static final Pattern NOTES_TITLE = Pattern.compile("(?m)^(#{1,6})[ \\t]+(?:本次)?更新日志[ \\t]*#*[ \\t]*$");
+    private static final Pattern NOTES_HEADING = Pattern.compile("(?m)^(#{1,6})[ \\t]+");
 
     enum Source {
         GITEE("Gitee", "https://gitee.com", "https://gitee.com/api/v5", "gsn6325/qingtai-billiards"),
@@ -79,18 +81,19 @@ final class ReleaseUpdates {
         String version = tag.substring(1);
         if (compareVersions(version, installedVersion) <= 0) return null;
         String filename = "Qingtai-" + version + ".apk";
+        String body = release.optString("body", "");
         JSONArray assets = release.getJSONArray("assets");
         for (int i = 0; i < assets.length(); i++) {
             JSONObject asset = assets.getJSONObject(i);
             if (!filename.equals(asset.optString("name"))) continue;
-            if (source == Source.GITEE) return giteeCandidate(release.optString("body"), version);
+            if (source == Source.GITEE) return giteeCandidate(body, version);
             if (!"uploaded".equals(asset.optString("state"))) continue;
             String digest = asset.optString("digest");
             long size = asset.optLong("size", -1);
             if (!digest.matches("sha256:[0-9a-fA-F]{64}") || size <= 0 || size > MAX_APK_BYTES) {
                 throw new UpdateFailure("发布包缺少有效的校验信息或大小超出限制。");
             }
-            return new Candidate(source, version, size, digest.substring(7).toLowerCase(Locale.ROOT));
+            return new Candidate(source, version, size, digest.substring(7).toLowerCase(Locale.ROOT), releaseNotes(body));
         }
         throw new UpdateFailure("这个版本的 APK 还没有上传完成。");
     }
@@ -101,7 +104,26 @@ final class ReleaseUpdates {
         int size = Integer.parseInt(match.group(1));
         String digest = match.group(2);
         if (size <= 0 || size > MAX_APK_BYTES || match.find()) throw new UpdateFailure("Gitee 的安装包校验信息无效。");
-        return new Candidate(Source.GITEE, version, size, digest);
+        return new Candidate(Source.GITEE, version, size, digest, releaseNotes(body));
+    }
+
+    static String releaseNotes(String body) {
+        String notes = body.replace("\r\n", "\n").replace('\r', '\n').replaceAll("(?s)<!--.*?(?:-->|\\z)", "");
+        Matcher title = NOTES_TITLE.matcher(notes);
+        if (title.find()) {
+            notes = notes.substring(title.end());
+            Matcher next = NOTES_HEADING.matcher(notes);
+            while (next.find()) {
+                if (next.group(1).length() > title.group(1).length()) continue;
+                notes = notes.substring(0, next.start());
+                break;
+            }
+        }
+        notes = notes.replaceAll("(?m)^[ \\t]*\\*\\*完整的更新日志\\*\\*.*$", "")
+            .replaceAll("(?m)^[ \\t]*[-*][ \\t]+", "• ").replace("**", "").replace("`", "").trim();
+        notes = NOTES_HEADING.matcher(notes).replaceAll("");
+        int length = notes.codePointCount(0, notes.length());
+        return length <= 2400 ? notes : notes.substring(0, notes.offsetByCodePoints(0, 2400)).trim() + "…";
     }
 
     private static int compareVersions(String left, String right) throws IOException {
@@ -229,12 +251,14 @@ final class ReleaseUpdates {
         final String version;
         final long size;
         final String digest;
+        final String notes;
 
-        Candidate(Source source, String version, long size, String digest) {
+        Candidate(Source source, String version, long size, String digest, String notes) {
             this.source = source;
             this.version = version;
             this.size = size;
             this.digest = digest;
+            this.notes = notes;
         }
     }
 

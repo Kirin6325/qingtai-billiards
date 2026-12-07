@@ -30,6 +30,8 @@ final class InAppUpdater {
     private static final long AUTO_INTERVAL = TimeUnit.HOURS.toMillis(6);
     private static final String LAST_CHECK = "last_check";
     private static final String AUTO_DOWNLOAD = "auto_download";
+    private static final String PENDING_PROMPT = "pending_prompt_version";
+    private static final String SHOWN_PROMPT = "shown_prompt_version";
     private final MainActivity activity;
     private final PackageManager packages;
     private final PackageInfo installed;
@@ -43,7 +45,10 @@ final class InAppUpdater {
     private boolean closed;
     private String status = "优先从 Gitee 检查更新，失败时会尝试 GitHub。";
     private AlertDialog dialog;
+    private AlertDialog updatePrompt;
     private TextView statusView;
+    private TextView notesView;
+    private TextView promptStatus;
     private Button checkButton;
     private Button installButton;
 
@@ -64,11 +69,13 @@ final class InAppUpdater {
     void onForeground() {
         long now = System.currentTimeMillis();
         long lastCheck = settings.getLong(LAST_CHECK, 0);
-        if (now < lastCheck || now - lastCheck >= AUTO_INTERVAL) check();
+        boolean pending = candidate == null && !settings.getString(PENDING_PROMPT, "").isEmpty();
+        if (pending || now < lastCheck || now - lastCheck >= AUTO_INTERVAL) check(true);
+        maybeShowPrompt();
     }
 
     void show() {
-        if (closed || dialog != null) return;
+        if (closed || dialog != null || updatePrompt != null) return;
         ScrollView scroll = new ScrollView(activity);
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -83,6 +90,9 @@ final class InAppUpdater {
         statusView.setPadding(0, inset / 3, 0, inset / 3);
         statusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         body.addView(statusView);
+        notesView = new TextView(activity);
+        notesView.setPadding(0, 0, 0, inset / 2);
+        body.addView(notesView);
         Switch autoDownload = new Switch(activity);
         autoDownload.setText("发现新版时自动下载");
         autoDownload.setChecked(settings.getBoolean(AUTO_DOWNLOAD, false));
@@ -91,11 +101,8 @@ final class InAppUpdater {
             if (enabled && candidate != null && !ready && !busy) download(false);
         });
         body.addView(autoDownload);
-        checkButton = button(body, "检查更新", view -> check());
-        installButton = button(body, "下载并安装", view -> {
-            if (ready && cached.isFile()) startInstaller();
-            else download(true);
-        });
+        checkButton = button(body, "检查更新", view -> check(false));
+        installButton = button(body, "下载并安装", view -> requestInstall());
         button(body, "在浏览器打开 Gitee 发布页", view -> openReleasePage(ReleaseUpdates.Source.GITEE));
         button(body, "在浏览器打开 GitHub 发布页", view -> openReleasePage(ReleaseUpdates.Source.GITHUB));
         dialog = new AlertDialog.Builder(activity).setTitle("软件更新").setView(scroll)
@@ -103,11 +110,51 @@ final class InAppUpdater {
         dialog.setOnDismissListener(ignored -> {
             dialog = null;
             statusView = null;
+            notesView = null;
             checkButton = null;
             installButton = null;
         });
         refresh();
         dialog.show();
+    }
+
+    void maybeShowPrompt() {
+        if (candidate == null || busy || closed || dialog != null || updatePrompt != null || !activity.canShowUpdatePrompt()
+            || !candidate.version.equals(settings.getString(PENDING_PROMPT, ""))
+            || candidate.version.equals(settings.getString(SHOWN_PROMPT, ""))) return;
+
+        int inset = Math.round(22 * activity.getResources().getDisplayMetrics().density);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(inset, inset / 2, inset, 0);
+        TextView changes = new TextView(activity);
+        changes.setText(notesText());
+        body.addView(changes);
+        promptStatus = new TextView(activity);
+        promptStatus.setPadding(0, inset / 2, 0, 0);
+        promptStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        body.addView(promptStatus);
+        ScrollView scroll = new ScrollView(activity);
+        scroll.addView(body);
+        updatePrompt = new AlertDialog.Builder(activity).setTitle("发现新版 v" + candidate.version).setView(scroll)
+            .setNegativeButton("稍后", null).setPositiveButton("更新", null).create();
+        updatePrompt.setOnDismissListener(ignored -> {
+            updatePrompt = null;
+            promptStatus = null;
+        });
+        updatePrompt.show();
+        updatePrompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> requestInstall());
+        settings.edit().putString(SHOWN_PROMPT, candidate.version).remove(PENDING_PROMPT).apply();
+        refresh();
+    }
+
+    private String notesText() {
+        return candidate.notes.isEmpty() ? "暂无更新说明。" : candidate.notes;
+    }
+
+    private void requestInstall() {
+        if (ready && cached.isFile()) startInstaller();
+        else download(true);
     }
 
     private Button button(LinearLayout body, String text, View.OnClickListener action) {
@@ -118,7 +165,7 @@ final class InAppUpdater {
         return button;
     }
 
-    private void check() {
+    private void check(boolean automatic) {
         if (closed || busy) return;
         busy = true;
         status = "正在检查发布版本…";
@@ -134,7 +181,12 @@ final class InAppUpdater {
                     ready = availableOnDisk;
                     status = latest == null ? "已是最新版。" : latest.source.label + " 有新版  v" + latest.version
                         + (ready ? "，已下载，等待安装。" : "。安装时需要确认系统提示。");
+                    if (latest == null) settings.edit().remove(PENDING_PROMPT).apply();
+                    else if (automatic && !latest.version.equals(settings.getString(SHOWN_PROMPT, ""))) {
+                        settings.edit().putString(PENDING_PROMPT, latest.version).apply();
+                    }
                     refresh();
+                    maybeShowPrompt();
                     if (latest != null && !ready && settings.getBoolean(AUTO_DOWNLOAD, false)) download(false);
                 });
             } catch (IOException | RuntimeException failure) {
@@ -167,7 +219,10 @@ final class InAppUpdater {
                     ready = true;
                     status = "v" + release.version + " 已下载并通过校验" + source + "。";
                     refresh();
-                    if (installWhenReady && dialog != null && dialog.isShowing()) startInstaller();
+                    if (installWhenReady && activity.isUpdateForeground()
+                        && (dialog != null && dialog.isShowing() || updatePrompt != null && updatePrompt.isShowing())) {
+                        startInstaller();
+                    } else maybeShowPrompt();
                 });
             } catch (IOException | RuntimeException failure) {
                 fail(failure, "下载未完成，请联网后重试。");
@@ -243,6 +298,7 @@ final class InAppUpdater {
         complete(() -> {
             status = failure instanceof ReleaseUpdates.UpdateFailure ? failure.getMessage() : fallback;
             refresh();
+            maybeShowPrompt();
         });
     }
 
@@ -261,10 +317,16 @@ final class InAppUpdater {
     private void refresh() {
         if (dialog != null) {
             statusView.setText(status);
+            notesView.setVisibility(candidate == null ? View.GONE : View.VISIBLE);
+            if (candidate != null) notesView.setText(notesText());
             checkButton.setEnabled(!busy);
             installButton.setVisibility(candidate == null ? View.GONE : View.VISIBLE);
             installButton.setEnabled(!busy);
             installButton.setText(ready && cached.isFile() ? "安装更新" : "下载并安装");
+        }
+        if (updatePrompt != null && updatePrompt.isShowing()) {
+            promptStatus.setText(status);
+            updatePrompt.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!busy);
         }
         refreshBadge();
     }
@@ -273,5 +335,6 @@ final class InAppUpdater {
         closed = true;
         worker.shutdownNow();
         if (dialog != null) dialog.dismiss();
+        if (updatePrompt != null) updatePrompt.dismiss();
     }
 }

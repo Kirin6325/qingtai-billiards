@@ -40,6 +40,8 @@ public final class MainActivity extends Activity {
     private static final String BRIDGE = "CueAndroid";
     private WebView web;
     private InAppUpdater updater;
+    private boolean foreground;
+    private boolean updateHome;
     private volatile String guestHost;
     private volatile RoomServer room;
     private int roomVersion;
@@ -78,7 +80,10 @@ public final class MainActivity extends Activity {
             }
 
             @Override public void onPageFinished(WebView view, String url) {
-                if (LOCAL_PAGE.equals(url)) updater.refreshBadge();
+                if (LOCAL_PAGE.equals(url)) {
+                    updater.refreshBadge();
+                    view.evaluateJavascript("window.cueReportUpdateHome && window.cueReportUpdateHome()", null);
+                }
             }
         });
         FrameLayout viewport = new FrameLayout(this);
@@ -103,6 +108,7 @@ public final class MainActivity extends Activity {
 
     private void loadLocal() {
         guestHost = null;
+        updateHome = false;
         web.getSettings().setBlockNetworkLoads(true);
         web.addJavascriptInterface(new Bridge(), BRIDGE);
         web.loadUrl(LOCAL_PAGE);
@@ -116,12 +122,27 @@ public final class MainActivity extends Activity {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) hideSystemBars();
+        if (focused) {
+            hideSystemBars();
+            if (updater != null) updater.maybeShowPrompt();
+        }
     }
 
     @Override protected void onResume() {
         super.onResume();
+        foreground = true;
         updater.onForeground();
+    }
+
+    @Override protected void onPause() {
+        foreground = false;
+        super.onPause();
+    }
+
+    boolean isUpdateForeground() { return foreground && guestHost == null && !isFinishing() && !isDestroyed(); }
+
+    boolean canShowUpdatePrompt() {
+        return isUpdateForeground() && updateHome && hasWindowFocus() && LOCAL_PAGE.equals(web.getUrl());
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -217,6 +238,14 @@ public final class MainActivity extends Activity {
     }
 
     public final class Bridge {
+        @JavascriptInterface public void setUpdateHome(boolean atHome) {
+            runOnUiThread(() -> {
+                if (guestHost != null || !LOCAL_PAGE.equals(web.getUrl()) || isDestroyed()) return;
+                updateHome = atHome;
+                if (atHome) updater.maybeShowPrompt();
+            });
+        }
+
         @JavascriptInterface public void openUpdates() {
             runOnUiThread(() -> {
                 if (guestHost == null && LOCAL_PAGE.equals(web.getUrl()) && !isFinishing() && !isDestroyed()) updater.show();
@@ -235,6 +264,7 @@ public final class MainActivity extends Activity {
             if (!isLocalAddress(address)) return false;
             runOnUiThread(() -> {
                 stopRoom();
+                updateHome = false;
                 guestHost = address;
                 web.removeJavascriptInterface(BRIDGE);
                 web.getSettings().setBlockNetworkLoads(false);
