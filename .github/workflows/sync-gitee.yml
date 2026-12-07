@@ -1,0 +1,63 @@
+name: Sync Gitee
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to backfill. Leave blank for the latest release.
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-${{ github.event_name }}-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'Kirin6325/qingtai-billiards' && (github.event_name != 'release' || !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sync main and tags to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          test -n "$GITEE_TOKEN" || { echo 'GITEE_TOKEN is missing'; exit 1; }
+          askpass=$(mktemp)
+          trap 'rm -f "$askpass"' EXIT
+          cat > "$askpass" <<'SH'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' gsn6325 ;;
+            *Password*) printf '%s\n' "$GITEE_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          SH
+          chmod 700 "$askpass"
+          export GIT_ASKPASS="$askpass"
+          destination=https://gitee.com/gsn6325/qingtai-billiards.git
+          if ! git -c credential.helper= push "$destination" HEAD:refs/heads/main; then
+            git -c credential.helper= fetch "$destination" refs/heads/main
+            git merge-base --is-ancestor HEAD FETCH_HEAD
+          fi
+          git -c credential.helper= push "$destination" --tags
+      - name: Sync release APK and checksum
+        if: github.event_name != 'push'
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: python3 scripts/sync-gitee-release.py
