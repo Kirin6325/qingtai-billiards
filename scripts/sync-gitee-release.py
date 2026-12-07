@@ -92,8 +92,12 @@ def sync(tag):
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
+        mirror = None
+    if mirror is None:
         mirror = gitee_write("/releases", "POST", {"tag_name": tag, "target_commitish": "main",
                              "name": release["name"] or tag, "body": release["body"] or "", "prerelease": False})
+    if not isinstance(mirror, dict) or "id" not in mirror:
+        raise ValueError(f"Gitee did not return a release ID for {tag}")
     release_id = int(mirror["id"])
     if mirror.get("prerelease"):
         raise ValueError("The matching Gitee release is a prerelease")
