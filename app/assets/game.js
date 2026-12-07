@@ -569,6 +569,13 @@
   }
 
   $('room-open').onclick = openMenu;
+  $('update-open').onclick = () => native?.openUpdates();
+  window.cueUpdateBadge = (installed, available, ready) => {
+    const button = $('update-open');
+    button.hidden = typeof native?.openUpdates !== 'function';
+    button.textContent = available ? `${ready ? '安装' : '更新'} v${available}` : `软件更新 · v${installed}`;
+    button.classList.toggle('available', Boolean(available));
+  };
   $('continue').onclick = () => room.close();
   room.addEventListener('close', () => {
     dirty = true;

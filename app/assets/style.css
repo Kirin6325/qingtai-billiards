@@ -94,6 +94,17 @@ input:focus-visible,
   line-height: 1;
   letter-spacing: 0.14em;
 }
+.update-button {
+  margin-left: auto;
+  color: var(--soft);
+  font: 600 12px "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  letter-spacing: normal;
+}
+.update-button.available {
+  color: var(--gold);
+  border-color: #947750;
+  background: #354633;
+}
 .brand-ball {
   display: grid;
   place-items: center;

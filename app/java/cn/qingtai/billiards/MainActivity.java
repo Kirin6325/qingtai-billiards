@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -38,17 +39,19 @@ public final class MainActivity extends Activity {
     private static final String ASSET_ROOT = "file:///android_asset/";
     private static final String BRIDGE = "CueAndroid";
     private WebView web;
+    private InAppUpdater updater;
     private volatile String guestHost;
     private volatile RoomServer room;
     private int roomVersion;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        updater = new InAppUpdater(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(16, 26, 22));
         web.getSettings().setJavaScriptEnabled(true);
-        web.getSettings().setUserAgentString(web.getSettings().getUserAgentString() + " QingtaiApk/0.2");
+        web.getSettings().setUserAgentString(web.getSettings().getUserAgentString() + " QingtaiApk/" + updater.installedVersion());
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
@@ -72,6 +75,10 @@ public final class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, "连不上房主。请核对 IP，并确认双方连接同一个局域网。", Toast.LENGTH_LONG).show();
                     loadLocal();
                 }
+            }
+
+            @Override public void onPageFinished(WebView view, String url) {
+                if (LOCAL_PAGE.equals(url)) updater.refreshBadge();
             }
         });
         FrameLayout viewport = new FrameLayout(this);
@@ -112,6 +119,16 @@ public final class MainActivity extends Activity {
         if (focused) hideSystemBars();
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        updater.onForeground();
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == InAppUpdater.INSTALL_PERMISSION_REQUEST) updater.returnedFromPermission();
+    }
+
     @Override public void onBackPressed() {
         web.evaluateJavascript("Boolean(window.cueBack && window.cueBack())", handled -> {
             if (isDestroyed() || "true".equals(handled)) return;
@@ -122,6 +139,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         stopRoom();
+        updater.close();
         web.destroy();
         super.onDestroy();
     }
@@ -136,6 +154,13 @@ public final class MainActivity extends Activity {
     private void event(String type, String literal) {
         if (guestHost == null && !isFinishing() && !isDestroyed()) {
             web.evaluateJavascript("window.cueNativeEvent && window.cueNativeEvent(" + JSONObject.quote(type) + "," + literal + ")", null);
+        }
+    }
+
+    void showUpdateBadge(String installed, String available, boolean ready) {
+        if (guestHost == null && LOCAL_PAGE.equals(web.getUrl()) && !isFinishing() && !isDestroyed()) {
+            web.evaluateJavascript("window.cueUpdateBadge && window.cueUpdateBadge(" + JSONObject.quote(installed) + ","
+                + JSONObject.quote(available) + "," + ready + ")", null);
         }
     }
 
@@ -192,6 +217,12 @@ public final class MainActivity extends Activity {
     }
 
     public final class Bridge {
+        @JavascriptInterface public void openUpdates() {
+            runOnUiThread(() -> {
+                if (guestHost == null && LOCAL_PAGE.equals(web.getUrl()) && !isFinishing() && !isDestroyed()) updater.show();
+            });
+        }
+
         @JavascriptInterface public void startRoom() { runOnUiThread(MainActivity.this::startRoom); }
         @JavascriptInterface public void stopRoom() { runOnUiThread(MainActivity.this::stopRoom); }
 
