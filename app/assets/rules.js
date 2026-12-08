@@ -21,7 +21,13 @@
     return mode === 'snooker' && !practice ? 'd' : 'table';
   }
 
-  function targetLabel(state) {
+  function targetLabel(state, balls, mode) {
+    if (mode === 'pool') {
+      if (state.opening) return '任意目标球';
+      const assigned = state.groups[state.turn];
+      if (!assigned) return '全色球或花色球';
+      return countGroup(balls, assigned) ? `${groupNames[assigned]}球` : '黑八';
+    }
     if (state.phase === 'color') return '任意彩球';
     return state.phase === 'clear' ? `${colorNames[colorIds[state.clear]]}球` : '红球';
   }

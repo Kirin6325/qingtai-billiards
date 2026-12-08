@@ -71,17 +71,17 @@
   </section>
   <main class="game" id="game" hidden>
     <header class="topbar" aria-label="对局状态栏">
-      <div class="match-summary"><span id="match-mode">中式八球</span><strong id="turn">自由练习</strong></div>
-      <p class="match-notice" id="notice" role="status">拖动台面改变瞄准方向</p>
+      <span id="match-mode">中式八球</span>
+      <p class="match-notice" id="notice" role="status">自由练习</p>
       <div class="top-actions">
         <div class="shot-clock" id="shot-clock" hidden><span id="clock-label" class="visually-hidden">出杆倒计时</span><output id="clock-value" aria-labelledby="clock-label" aria-live="off">30</output><span>秒</span></div>
         <button class="emergency-button" id="emergency" type="button" aria-pressed="false" hidden>老师来了</button>
         <button class="room-button" id="room-open" type="button">暂停</button>
       </div>
       <div class="scoreboard" aria-label="玩家比分与剩余球">
-        <div class="player" id="player-0"><div class="player-line"><span>玩家 1</span><b id="score-0">–</b></div><div class="ball-list" id="balls-0" aria-label="玩家 1 剩余球"></div></div>
+        <div class="player" id="player-0"><div class="player-line"><span id="player-name-0"></span><b id="score-0">–</b></div><div class="ball-list" id="balls-0"></div></div>
         <div class="shared-balls" id="shared-balls"></div>
-        <div class="player" id="player-1"><div class="player-line"><span>玩家 2</span><b id="score-1">–</b></div><div class="ball-list" id="balls-1" aria-label="玩家 2 剩余球"></div></div>
+        <div class="player" id="player-1"><div class="player-line"><span id="player-name-1"></span><b id="score-1">–</b></div><div class="ball-list" id="balls-1"></div></div>
       </div>
     </header>
     <section class="table-stage" aria-label="球台">
@@ -97,7 +97,7 @@
           </div>
           <button type="button" id="aim-right" aria-label="顺时针微调 0.01 度">+</button>
         </div>
-        <p class="hint">滑动滚轮 · 每格 0.01°</p>
+        <p class="hint" id="shot-hint" role="status">滑动滚轮 · 每格 0.01°</p>
       </div>
       <div class="spin-section">
         <div class="panel-label"><span>白球击点</span><button id="center-hit" class="small" type="button">回中</button></div>
@@ -140,6 +140,21 @@
     <div id="room-invite" class="room-invite" hidden><span>房间号</span><strong id="room-code"></strong></div>
     <p id="room-info" class="room-info" hidden></p>
     <div class="room-actions"><button id="continue" type="button">返回球台</button><button id="copy-link" type="button" hidden>复制房间地址</button><button id="disconnect" type="button">退出房间</button></div>
+  </dialog>
+  <dialog id="match-result" class="match-dialog" aria-labelledby="result-title" aria-describedby="result-message">
+    <h2 id="result-title"></h2>
+    <p id="result-message" role="status" hidden></p>
+    <div class="match-dialog-actions">
+      <button id="result-primary" class="primary" type="button">邀请再来一局</button>
+      <button id="result-decline" type="button" hidden>拒绝</button>
+      <button id="result-exit" type="button">退出房间</button>
+    </div>
+  </dialog>
+  <dialog id="room-ended" class="match-dialog" aria-labelledby="room-ended-title">
+    <h2 id="room-ended-title"></h2>
+    <div class="match-dialog-actions">
+      <button id="room-ended-close" type="button" autofocus>关闭</button>
+    </div>
   </dialog>
 </body>
 </html>

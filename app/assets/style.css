@@ -86,32 +86,20 @@ input:focus-visible,
 .topbar {
   grid-column: 1/-1;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas: 'match notice actions' 'scores scores scores';
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  grid-template-areas: 'match notice actions' 'scores scores actions';
   align-items: center;
-  gap: 1px 8px;
+  gap: 0 7px;
   border-bottom: 1px solid var(--line);
   padding-bottom: 2px;
-}
-.match-summary {
-  grid-area: match;
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 1px 7px;
-  min-width: 0;
-}
-#turn {
-  color: var(--gold);
-  font-size: 13px;
-  white-space: nowrap;
 }
 .match-notice {
   grid-area: notice;
   margin: 0;
-  color: var(--soft);
-  font-size: 11px;
-  line-height: 1.15;
+  color: var(--gold);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
   text-align: center;
 }
 .entry-brand {
@@ -212,8 +200,8 @@ input:focus-visible,
   justify-self: end;
 }
 .top-actions button {
-  min-height: 29px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 0 7px;
 }
 .shot-clock {
   gap: 2px;
@@ -231,16 +219,25 @@ input:focus-visible,
   color: #ff958d;
 }
 .emergency-button {
+  min-width: 85px;
   background: #963d39;
   border-color: #cd736b;
   font-size: 12px;
   font-weight: 700;
+}
+.emergency-button[data-cooling="true"] {
+  background: #3d2e2a;
+  border-color: #715149;
+  color: #e1c0b4;
+  opacity: 1;
+  font-variant-numeric: tabular-nums;
 }
 .emergency-button[aria-pressed="true"] {
   background: #225e9e;
   border-color: #6697cb;
 }
 #match-mode {
+  grid-area: match;
   white-space: nowrap;
   color: var(--soft);
   font-size: 11px;
@@ -257,6 +254,7 @@ input:focus-visible,
   align-items: center;
   gap: 1px 6px;
 }
+.scoreboard[data-reversed="true"] { grid-template-areas: 'player-two shared player-one'; }
 .player {
   color: #b5c0b7;
   display: flex;
@@ -267,7 +265,9 @@ input:focus-visible,
   font-size: 11px;
 }
 #player-0 { grid-area: player-one; }
-#player-1 { grid-area: player-two; justify-content: flex-end; }
+#player-1 { grid-area: player-two; }
+.scoreboard:not([data-reversed="true"]) #player-1,
+.scoreboard[data-reversed="true"] #player-0 { justify-content: flex-end; }
 .player-line {
   display: flex;
   align-items: baseline;
@@ -291,7 +291,8 @@ input:focus-visible,
   gap: 2px;
 }
 .ball-list:empty { display: none; }
-#player-1 .ball-list { justify-content: flex-end; }
+.scoreboard:not([data-reversed="true"]) #player-1 .ball-list,
+.scoreboard[data-reversed="true"] #player-0 .ball-list { justify-content: flex-end; }
 .shared-balls {
   grid-area: shared;
   justify-content: center;
@@ -531,6 +532,30 @@ dialog {
 dialog::backdrop {
   background: #060e0ac0;
 }
+.match-dialog {
+  border-top: 2px solid #a78851;
+  padding: 19px 18px 16px;
+  background: linear-gradient(145deg, #2b4030, #1c2b22 65%);
+}
+.match-dialog h2 {
+  margin: 0;
+  color: var(--gold);
+  font-size: clamp(19px, 4vw, 24px);
+  line-height: 1.25;
+}
+.match-dialog p {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--soft);
+}
+.match-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 17px;
+}
+.match-dialog-actions button { min-height: 37px; }
 .update-dialog {
   width: min(500px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
   padding: 0;
@@ -746,7 +771,7 @@ dialog::backdrop {
 }
 @media (orientation: landscape) and (max-height: 355px) {
   .controls { gap: 3px; padding: 5px; }
-  .controls .hint { display: none; }
+  .controls .hint { font-size: 9px; line-height: 1.25; }
   .wheel, .wheel-controls button { height: 29px; min-height: 29px; }
   .spin-section { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
   .spin-section .panel-label { flex-direction: column; align-items: flex-start; }
@@ -798,14 +823,15 @@ dialog::backdrop {
     padding-inline: 7px;
   }
 }
-@media (max-width: 520px) {
+@media (max-width: 520px) and (orientation: portrait) {
   .topbar {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: 'match actions' 'notice notice' 'scores scores';
+    row-gap: 2px;
   }
-  .match-notice { text-align: left; }
   .scoreboard {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     grid-template-areas: 'player-one player-two' 'shared shared';
   }
+  .scoreboard[data-reversed="true"] { grid-template-areas: 'player-two player-one' 'shared shared'; }
 }

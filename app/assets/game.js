@@ -10,6 +10,8 @@
   const spin = $('spin');
   const room = $('room');
   const updateDialog = $('updates');
+  const resultDialog = $('match-result');
+  const endedDialog = $('room-ended');
   const native = window.CueAndroid;
   const browserGuest = /^https?:$/.test(location.protocol) && location.pathname === '/play';
   const apkGuest = browserGuest && navigator.userAgent.includes('QingtaiApk/');
@@ -17,6 +19,7 @@
   const modeNames = {pool: '中式八球', snooker: '斯诺克'};
   const entryPages = ['home', 'lan-choice', 'choose-table', 'lan-join', 'guest-entry'];
   const shotDuration = 30_000;
+  const pauseCooldown = 30_000;
   const aimInterval = 70;
   const fullCircle = 2 * Math.PI;
   const increment = .01 * Math.PI / 180;
@@ -55,7 +58,14 @@
   let arrivalTime = 0;
   let priorPositions = null;
   let emergency = false;
+  let emergencyUntil = 0;
   let pauseVersion = 0;
+  let round = 0;
+  let rematchInviter = null;
+  let roomEnding = null;
+  let roomCloseTimer;
+  let endedTimer;
+  let afterEnded;
   let clockRemaining = shotDuration;
   let deadline = null;
   let lastBallList = '';
@@ -76,6 +86,13 @@
   let updateInfo = {game: '', apk: '', available: '', apkNotes: '', gameNotes: '', status: '', busy: false, ready: false, auto: false};
 
   function networkSession() { return session === 'host' || session === 'guest'; }
+
+  function localPlayer() { return session === 'guest' ? 1 : 0; }
+
+  function playerLabel(player) {
+    if (networkSession()) return player === localPlayer() ? '我方' : '对方';
+    return player === 0 ? '左方' : '右方';
+  }
 
   function showScreen(next) {
     const previous = screen;
@@ -144,37 +161,34 @@
     $('spec').textContent = `${geometry.w} × ${geometry.h} mm · 球径 ${geometry.r * 2} mm · 角袋 ${corner.width} / 中袋 ${middle.width} mm`;
     const practice = session === 'practice';
     const moving = Boolean(shot || remoteMoving);
-    const title = rules.winner !== null ? `玩家 ${rules.winner + 1} 获胜` : practice ? '自由练习' : `玩家 ${rules.turn + 1} 击球`;
-    $('turn').textContent = title;
-    let notice = rules.notice;
+    let notice = practice ? '自由练习' : `${playerLabel(rules.turn)}击球　目标球：${R.targetLabel(rules, balls, mode)}`;
     if (networkBusy) notice = '正在连接局域网房间…';
-    else if (emergency) notice = '对局已暂停';
     else if (session === 'host' && !connected) notice = '房间等待玩家加入';
     else if (session === 'guest' && (!connected || !remoteReady)) notice = '等待房主同步';
-    else if (moving) notice = '球在滚动…';
-    else if (rules.winner === null) {
-      const area = placementArea();
-      if (area && controlsAllowed()) {
-        const hint = {break: '按住白球，在发球线后摆球', d: '按住白球，在 D 区摆球', table: '按住白球，在台面空位摆球'}[area];
-        notice = rules.notice.startsWith('单击') ? hint : `${notice} · ${hint}`;
-      } else if (!practice && mode === 'snooker') notice = `${notice} · 目标 ${R.targetLabel(rules)}`;
-    }
-    $('notice').textContent = notice;
+    else if (rules.winner !== null) notice = `${playerLabel(rules.winner)}获得胜利`;
+    const status = $('notice');
+    if (status.textContent !== notice) status.textContent = notice;
+    const area = controlsAllowed() ? placementArea() : null;
+    const placementHint = {break: '按住白球，在发球线后摆球', d: '按住白球，在 D 区摆球', table: '按住白球，在台面空位摆球'};
+    let hint = rules.notice;
+    if (emergency) hint = '对局已暂停';
+    else if (moving) hint = '球在滚动…';
+    else if (area) hint = hint.startsWith('单击') ? placementHint[area] : `${hint} · ${placementHint[area]}`;
+    if ($('shot-hint').textContent !== hint) $('shot-hint').textContent = hint;
+    $('player-0').parentElement.dataset.reversed = String(session === 'guest');
     for (let i = 0; i < 2; i++) {
       const player = $(`player-${i}`);
       player.hidden = practice;
       player.classList.toggle('active', !practice && (rules.winner ?? rules.turn) === i);
+      $(`player-name-${i}`).textContent = playerLabel(i);
+      $(`balls-${i}`).setAttribute('aria-label', `${playerLabel(i)}剩余球`);
       const group = rules.groups[i];
       $(`score-${i}`).textContent = practice ? '–' : mode === 'snooker' ? rules.score[i]
         : group ? `${R.groupNames[group]} ${7 - R.countGroup(balls, group)}/7` : '';
     }
     showBallLists(practice);
     const activeRoom = networkSession();
-    const emergencyButton = $('emergency');
-    emergencyButton.hidden = !activeRoom;
-    emergencyButton.disabled = !connected || (session === 'guest' && !remoteReady) || guestRequest || room.open || rules.winner !== null;
-    emergencyButton.textContent = emergency ? '老师走了' : '老师来了';
-    emergencyButton.setAttribute('aria-pressed', String(emergency));
+    $('emergency').hidden = !activeRoom;
     $('shot-clock').hidden = !activeRoom;
     $('clock-label').textContent = emergency ? '已暂停' : moving ? '球在滚动' : '出杆倒计时';
     drawClock(performance.now());
@@ -185,6 +199,7 @@
     $('manual-code').disabled = $('address').disabled;
     $('scan-rooms').disabled = !native || networkBusy;
     $('confirm-join').disabled = !native || networkBusy || !foundRooms.some(candidate => candidate.key === selectedRoom && candidate.available);
+    renderResult();
   }
 
   function chip(id) {
@@ -281,6 +296,15 @@
     if ($('clock-value').textContent !== shown) $('clock-value').textContent = shown;
     const low = String(seconds <= 5 && deadline !== null);
     if ($('shot-clock').dataset.low !== low) $('shot-clock').dataset.low = low;
+    const button = $('emergency');
+    const cooldown = emergency ? 0 : Math.max(0, Math.ceil((emergencyUntil - now) / 1000));
+    const label = emergency ? '老师走了' : cooldown ? `老师来了 ${cooldown}s` : '老师来了';
+    const cooling = String(cooldown > 0);
+    const disabled = cooldown > 0 || !connected || (session === 'guest' && !remoteReady) || guestRequest || room.open || rules.winner !== null;
+    if (button.disabled !== disabled) button.disabled = disabled;
+    if (button.textContent !== label) button.textContent = label;
+    if (button.dataset.cooling !== cooling) button.dataset.cooling = cooling;
+    if (button.getAttribute('aria-pressed') !== String(emergency)) button.setAttribute('aria-pressed', String(emergency));
   }
 
   function syncClock(now) {
@@ -314,6 +338,9 @@
     priorPositions = null;
     remoteAim = null;
     emergency = false;
+    rematchInviter = null;
+    roomEnding = null;
+    round++;
     pauseVersion++;
     clockRemaining = shotDuration;
     deadline = null;
@@ -329,8 +356,9 @@
     if (session !== 'host' || !native) return;
     lastPublication = performance.now();
     publishedAim = currentRoomAim();
-    native.publish(JSON.stringify({v: 1, frame: ++lastFrame, revision, mode, rules, moving: Boolean(shot),
+    native.publish(JSON.stringify({v: 1, frame: ++lastFrame, revision, round, rematchInviter, roomEnding, mode, rules, moving: Boolean(shot),
       emergency, pauseVersion, clockRemaining: remainingTime(lastPublication), clockRunning: deadline !== null,
+      pauseCooldown: Math.max(0, emergencyUntil - lastPublication),
       aim: publishedAim ? {angle: publishedAim.angle, side: publishedAim.side, power: publishedAim.power} : null,
       balls: balls.map(b => [b.id, b.x, b.y, 0, b.sunk, b.z, b.pocket,
         b.orientation.map(value => Math.round(value * 10000) / 10000), Math.round(Math.hypot(b.wx, b.wy, b.wz))])}));
@@ -340,15 +368,25 @@
     if (!frame || frame.v !== 1 || frameNumber >= frame.frame || !Array.isArray(frame.balls)) return;
     const oldTurn = rules.turn;
     const sameTable = frame.mode === mode;
+    const nextRound = frame.round ?? 0;
+    const sameRound = nextRound === round;
     frameNumber = frame.frame;
+    if (frame.roomEnding) {
+      const {actor, reason} = frame.roomEnding;
+      exitGuest({notice: actor === 0 ? roomEndMessage(reason) : '', acknowledge: nextRound, final: true});
+      return;
+    }
     const now = performance.now();
     clockRemaining = Number.isFinite(frame.clockRemaining) ? frame.clockRemaining : shotDuration;
     deadline = frame.clockRunning ? now + clockRemaining : null;
+    emergencyUntil = now + (frame.pauseCooldown ?? 0);
     const aim = validAim(frame.aim) ? frame.aim : null;
     if (!sameAim(aim, remoteAim)) dirty = true;
     remoteAim = aim;
-    if (sameTable && frame.revision === revision && frame.pauseVersion === pauseVersion && remoteReady && !remoteMoving && !frame.moving) return;
+    if (sameTable && sameRound && frame.revision === revision && frame.pauseVersion === pauseVersion && remoteReady && !remoteMoving && !frame.moving) return;
     revision = frame.revision;
+    round = nextRound;
+    rematchInviter = frame.rematchInviter ?? null;
     emergency = Boolean(frame.emergency);
     pauseVersion = frame.pauseVersion;
     mode = frame.mode;
@@ -362,7 +400,11 @@
     remoteMoving = frame.moving;
     remoteReady = true;
     if (screen !== 'game') showScreen('game');
-    if (!sameTable || oldTurn !== rules.turn) setSpin(0, 0);
+    if (!sameRound) {
+      placementDrag = null;
+      aimAtStart();
+    }
+    if (!sameRound || !sameTable || oldTurn !== rules.turn) setSpin(0, 0);
     dirty = true;
     showStatus();
   }
@@ -371,8 +413,10 @@
     if (session !== 'host' || !connected || rules.winner !== null || action.pauseVersion !== pauseVersion ||
         typeof action.paused !== 'boolean' || action.paused === emergency) return false;
     const now = performance.now();
+    if (action.paused && now < emergencyUntil) return false;
     syncClock(now);
     emergency = action.paused;
+    if (emergency) emergencyUntil = now + pauseCooldown;
     pauseVersion++;
     syncClock(now);
     dirty = true;
@@ -409,10 +453,19 @@
 
   async function dispatch(action) {
     const urgent = action.kind === 'emergency';
-    if (urgent ? $('emergency').disabled || !networkSession() : !controlsAllowed()) return;
-    if (!urgent) action.revision = revision;
+    const rematch = action.kind === 'rematch';
+    if (rematch) {
+      if (!connected || guestRequest || rules.winner === null || roomEnding) return;
+      action.round = round;
+    } else if (urgent) {
+      if ($('emergency').disabled || !networkSession()) return;
+    } else {
+      if (!controlsAllowed()) return;
+      action.revision = revision;
+    }
     if (session !== 'guest') {
-      if (urgent) applyEmergency(action);
+      if (rematch) applyRematch(action, 0);
+      else if (urgent) applyEmergency(action);
       else applyAction(action, rules.turn);
       return;
     }
@@ -644,6 +697,8 @@
 
   function selectLocal(nextSession, nextScreen) {
     if (session === 'host') native.stopRoom();
+    clearTimeout(roomCloseTimer);
+    emergencyUntil = 0;
     connected = false;
     networkBusy = false;
     session = nextSession;
@@ -698,12 +753,98 @@
   }
 
   function openMenu() {
-    if (room.open) return;
+    if (room.open || resultDialog.open || endedDialog.open) return;
     showRoomDetails();
     room.showModal();
     dirty = true;
     showStatus();
   }
+
+  function renderResult() {
+    if (screen !== 'game' || rules.winner === null || (roomEnding && roomEnding.actor !== localPlayer())) {
+      if (resultDialog.open) resultDialog.close();
+      return;
+    }
+    const primary = $('result-primary');
+    const decline = $('result-decline');
+    const exit = $('result-exit');
+    const waiting = rematchInviter === localPlayer();
+    const invited = rematchInviter !== null && !waiting;
+    $('result-title').textContent = `${playerLabel(rules.winner)}获得胜利`;
+    const message = roomEnding ? '正在退出房间…' : waiting ? '等待对方接受邀请…'
+      : invited ? '对方邀请再来一局，是否接受？' : '';
+    const status = $('result-message');
+    if (status.textContent !== message) status.textContent = message;
+    status.hidden = !message;
+    primary.hidden = waiting || Boolean(roomEnding);
+    primary.textContent = invited ? '接受' : networkSession() ? '邀请再来一局' : '再来一局';
+    decline.hidden = !invited || Boolean(roomEnding);
+    for (const button of [primary, decline, exit]) button.disabled = guestRequest || Boolean(roomEnding);
+    if (!resultDialog.open) {
+      if (room.open) room.close();
+      resultDialog.showModal();
+    }
+  }
+
+  function roomEndMessage(reason) {
+    return reason === 'declined' ? '对方拒绝再来一局' : '对方已退出房间';
+  }
+
+  function notifyRoomEnded(text, afterClose = null) {
+    if (resultDialog.open) resultDialog.close();
+    $('room-ended-title').textContent = text;
+    afterEnded = afterClose;
+    endedDialog.showModal();
+    endedTimer = setTimeout(() => endedDialog.close(), 2000);
+  }
+
+  function closeHostedMatch() {
+    selectLocal('practice', 'home');
+  }
+
+  function applyRematch(action, actor) {
+    if (action.round !== round || rules.winner === null) return;
+    if (action.decision === 'seen') {
+      if (actor === 1 && roomEnding) closeHostedMatch();
+      return;
+    }
+    if (!connected || roomEnding) return;
+    const invited = rematchInviter !== null && rematchInviter !== actor;
+    if (action.decision === 'invite' && rematchInviter === null) {
+      rematchInviter = actor;
+    } else if (action.decision === 'accept' && invited) {
+      reset();
+      return;
+    } else if (action.decision === 'exit' || (action.decision === 'decline' && invited)) {
+      roomEnding = {actor, reason: action.decision === 'decline' ? 'declined' : 'exit'};
+      if (actor === 1) notifyRoomEnded(roomEndMessage(roomEnding.reason));
+      // Let an active guest receive the final snapshot before stopping the room server.
+      roomCloseTimer = setTimeout(closeHostedMatch, 6500);
+    } else {
+      return;
+    }
+    revision++;
+    showStatus();
+    publish();
+  }
+
+  $('result-primary').onclick = () => {
+    if (session === 'local') reset();
+    else dispatch({kind: 'rematch', decision: rematchInviter === null ? 'invite' : 'accept'});
+  };
+  $('result-decline').onclick = () => dispatch({kind: 'rematch', decision: 'decline'});
+  $('result-exit').onclick = () => {
+    if (session === 'local') selectLocal('practice', 'home');
+    else dispatch({kind: 'rematch', decision: 'exit'});
+  };
+  resultDialog.addEventListener('cancel', event => event.preventDefault());
+  $('room-ended-close').onclick = () => endedDialog.close();
+  endedDialog.addEventListener('close', () => {
+    clearTimeout(endedTimer);
+    const callback = afterEnded;
+    afterEnded = null;
+    callback?.();
+  });
 
   function lockHome(locked) {
     $('entry').inert = locked;
@@ -734,7 +875,7 @@
   }
 
   function showUpdates(mode) {
-    if (screen !== 'home' || room.open || updateDialog.open || $('entry').inert || !native?.updateWindow) return false;
+    if (screen !== 'home' || room.open || endedDialog.open || updateDialog.open || $('entry').inert || !native?.updateWindow) return false;
     updateMode = mode;
     renderUpdates();
     updateDialog.showModal();
@@ -769,7 +910,7 @@
   });
   window.cueReportUpdateHome = () => native?.setUpdateHome?.(screen === 'home');
   window.cueLockHomeForUpdate = () => {
-    if (screen !== 'home' || room.open || updateDialog.open) return false;
+    if (screen !== 'home' || room.open || endedDialog.open || updateDialog.open) return false;
     lockHome(true);
     return true;
   };
@@ -798,6 +939,8 @@
 
   window.cueBack = () => {
     if (updateDialog.open) closeUpdates();
+    else if (endedDialog.open) endedDialog.close();
+    else if (resultDialog.open) return true;
     else if (room.open) room.close();
     else if (screen === 'game') openMenu();
     else if (screen === 'choose-table') { if (!networkBusy) showScreen($('table-back').dataset.back); }
@@ -888,6 +1031,19 @@
     showStatus();
   }
 
+  function exitGuest({notice = '', acknowledge = null, final = false} = {}) {
+    const leaving = acknowledge === null ? request('/room/leave', 'POST')
+      : request('/room/action', 'POST', JSON.stringify({kind: 'rematch', decision: 'seen', round: acknowledge}));
+    const done = leaving.catch(() => {});
+    guestToken = '';
+    try { sessionStorage.removeItem(`cue-room:${roomCodeFromLink}`); } catch (_) { /* Storage is optional. */ }
+    showGuestEntry('已退出房间。');
+    if (final) $('guest-rejoin').hidden = true;
+    const returnHome = apkGuest ? () => { location.href = 'qingtai://home'; } : null;
+    if (notice) notifyRoomEnded(notice, returnHome);
+    else if (returnHome) done.then(returnHome);
+  }
+
   $('guest-rejoin').onclick = () => location.reload();
   $('guest-back').onclick = () => { location.href = 'qingtai://home'; };
   $('guest-code-form').onsubmit = event => {
@@ -896,17 +1052,10 @@
     url.searchParams.set('room', $('guest-code').value);
     location.replace(url.href);
   };
-  $('disconnect').onclick = async () => {
-    if (browserGuest) {
-      const leaving = request('/room/leave', 'POST').catch(() => {});
-      guestToken = '';
-      try { sessionStorage.removeItem(`cue-room:${roomCodeFromLink}`); } catch (_) { /* Storage is optional. */ }
-      showGuestEntry('已退出房间。');
-      await leaving;
-      if (apkGuest) location.href = 'qingtai://home';
-    } else {
-      selectLocal('practice', 'home');
-    }
+  $('disconnect').onclick = () => {
+    if (networkSession() && rules.winner !== null) dispatch({kind: 'rematch', decision: 'exit'});
+    else if (browserGuest) exitGuest();
+    else selectLocal('practice', 'home');
   };
 
   window.cueNativeEvent = (type, value) => {
@@ -915,6 +1064,7 @@
       session = 'host';
       networkBusy = false;
       connected = false;
+      emergencyUntil = 0;
       roomCode = code;
       roomAddress = addresses[0] ? `http://${addresses[0]}:8765/play?room=${code}` : '';
       roomDetails = addresses.length ? `${discoverable ? '同一局域网内可按房间号搜索。' : '自动搜索不可用，请分享浏览器地址或手动填写 IP 和房间号。'}\n房主 IP：${addresses.join(' 或 ')}\n浏览器加入：${roomAddress}`
@@ -938,6 +1088,11 @@
       publish();
       showRoomDetails();
     } else if (type === 'disconnected' && session === 'host') {
+      if (rules.winner !== null) {
+        if (!roomEnding) notifyRoomEnded(roomEndMessage('exit'));
+        closeHostedMatch();
+        return;
+      }
       connected = false;
       remoteAim = null;
       dirty = true;
@@ -949,6 +1104,7 @@
         const action = JSON.parse(value);
         if (action.kind === 'emergency') applyEmergency(action);
         else if (action.kind === 'aim') receiveGuestAim(action);
+        else if (action.kind === 'rematch') applyRematch(action, 1);
         else applyAction(action, 1);
       } catch (_) { /* Ignore invalid game messages. */ }
     } else if (type === 'error') {
@@ -1008,7 +1164,8 @@
           if (!connected) return;
           failures++;
           if (failures >= 4 || error.message.includes('失效')) {
-            showGuestEntry('房间已断开。确认房主仍在局域网内，再重新加入。');
+            if (rules.winner !== null) exitGuest({notice: roomEndMessage('exit'), final: true});
+            else showGuestEntry('房间已断开。确认房主仍在局域网内，再重新加入。');
             return;
           }
         }

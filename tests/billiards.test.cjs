@@ -16,6 +16,28 @@ function play(g, balls, shot, limit = 2400) {
   assert.fail('The shot did not settle');
 }
 
+test('the target label follows each player’s assigned pool group and the snooker ball on', () => {
+  const pool = R.newState('pool', false);
+  const balls = P.rack(P.tableGeometry('pool'));
+  assert.equal(R.targetLabel(pool, balls, 'pool'), '任意目标球');
+  pool.opening = false;
+  assert.equal(R.targetLabel(pool, balls, 'pool'), '全色球或花色球');
+  pool.groups = ['solid', 'stripe'];
+  assert.equal(R.targetLabel(pool, balls, 'pool'), '全色球');
+  pool.turn = 1;
+  assert.equal(R.targetLabel(pool, balls, 'pool'), '花色球');
+  for (const ball of balls) if (R.group(ball.id) === 'stripe') ball.sunk = true;
+  assert.equal(R.targetLabel(pool, balls, 'pool'), '黑八');
+
+  const snooker = R.newState('snooker', false);
+  assert.equal(R.targetLabel(snooker, [], 'snooker'), '红球');
+  snooker.phase = 'color';
+  assert.equal(R.targetLabel(snooker, [], 'snooker'), '任意彩球');
+  snooker.phase = 'clear';
+  snooker.clear = 5;
+  assert.equal(R.targetLabel(snooker, [], 'snooker'), '黑球');
+});
+
 for (const mode of ['pool', 'snooker']) {
   test(`${mode}: the visible object-ball guide ranges from one to five ball diameters before clipping`, () => {
     const g = P.tableGeometry(mode);
