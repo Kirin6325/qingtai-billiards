@@ -17,6 +17,25 @@ function play(g, balls, shot, limit = 2400) {
 }
 
 for (const mode of ['pool', 'snooker']) {
+  test(`${mode}: the visible object-ball guide ranges from one to five ball diameters before clipping`, () => {
+    const g = P.tableGeometry(mode);
+    const diameter = 2 * g.r;
+    const target = P.ball(g, 1, g.w / 2, g.h / 2);
+    const cue = P.ball(g, 0, target.x - 300, target.y);
+    function lengthFor(balls) {
+      const hit = P.ray(g, balls, 0, 0);
+      assert.equal(hit.target, target);
+      return Math.hypot(hit.objectPath.x - hit.objectPath.startX, hit.objectPath.y - hit.objectPath.startY);
+    }
+    for (const [offset, length] of [[0, 5], [Math.sqrt(.75), 3], [1 - 1e-8, 1]]) {
+      cue.y = target.y - offset * diameter;
+      assert.ok(Math.abs(lengthFor([cue, target]) / diameter - length) < .001);
+    }
+    cue.y = target.y;
+    const blocker = P.ball(g, 2, target.x + diameter * 1.75, target.y);
+    assert.ok(Math.abs(lengthFor([cue, target, blocker]) - (diameter * .75 - g.r - 1)) < 1e-8);
+  });
+
   test(`${mode}: measured jaw gaps and the pocket axes match the table dimensions`, () => {
     const g = P.tableGeometry(mode);
     const [cornerWidth, middleWidth, cushionTop] = mode === 'pool' ? [84, 86, 42] : [83, 87, 39.5];

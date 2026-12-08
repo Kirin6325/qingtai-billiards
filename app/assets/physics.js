@@ -526,9 +526,11 @@
     const nx = x / distance;
     const ny = y / distance;
     const alignment = clamp(dx * nx + dy * ny, 0, 1);
-    hit.objectPath = trace(g, balls, hit.target, nx, ny, g.w * .345 * alignment);
-    hit.objectPath.startX = hit.target.x + nx * (g.r + 1);
-    hit.objectPath.startY = hit.target.y + ny * (g.r + 1);
+    const startOffset = g.r + 1;
+    const lineLength = 2 * g.r * (1 + 4 * alignment);
+    hit.objectPath = trace(g, balls, hit.target, nx, ny, startOffset + lineLength);
+    hit.objectPath.startX = hit.target.x + nx * startOffset;
+    hit.objectPath.startY = hit.target.y + ny * startOffset;
     return hit;
   }
 
