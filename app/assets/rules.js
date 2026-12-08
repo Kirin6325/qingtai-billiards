@@ -11,7 +11,7 @@
   const points = id => red(id) ? 1 : color(id) ? colorIds.indexOf(id) + 2 : 0;
 
   function newState(mode, practice) {
-    return {turn: 0, score: [0, 0], groups: [null, null], phase: 'red', clear: 0, nomination: 'black',
+    return {turn: 0, score: [0, 0], groups: [null, null], phase: 'red', clear: 0,
       opening: true, inHand: mode === 'pool' || !practice, winner: null, notice: '单击或滑动台面瞄准，滚轮微调'};
   }
 
@@ -21,17 +21,9 @@
     return mode === 'snooker' && !practice ? 'd' : 'table';
   }
 
-  function available(balls, id) { return balls.some(b => b.id === id && !b.sunk); }
-
-  function targetLabel(state, balls) {
-    if (state.phase === 'red') return '红球';
-    if (state.phase === 'clear') return `${colorNames[colorIds[state.clear]]}球`;
-    const id = nominated(state, balls);
-    return `${colorNames[id]}球`;
-  }
-
-  function nominated(state, balls) {
-    return available(balls, state.nomination) ? state.nomination : colorIds.find(id => available(balls, id));
+  function targetLabel(state) {
+    if (state.phase === 'color') return '任意彩球';
+    return state.phase === 'clear' ? `${colorNames[colorIds[state.clear]]}球` : '红球';
   }
 
   function countGroup(balls, assigned) {
@@ -39,12 +31,13 @@
   }
 
   function begin(state, balls, mode) {
-    return {first: null, potted: [], railAfterContact: false,
-      expected: state.phase === 'red' ? 'red' : state.phase === 'clear' ? colorIds[state.clear] : nominated(state, balls),
+    return {first: null, potted: [], offTable: [], railAfterContact: false,
+      expected: state.phase === 'clear' ? colorIds[state.clear] : state.phase,
       onEight: mode === 'pool' && Boolean(state.groups[state.turn]) && countGroup(balls, state.groups[state.turn]) === 0};
   }
 
   function matchesSnookerTarget(id, expected) {
+    if (expected === 'color') return color(id);
     return expected === 'red' ? red(id) : id === expected;
   }
 
@@ -68,13 +61,13 @@
   function finishPool(g, state, balls, shot) {
     const player = state.turn;
     const opponent = 1 - player;
-    const scratch = shot.potted.includes(0);
-    const black = shot.potted.includes(8);
+    const scratch = shot.potted.includes(0) || shot.offTable.includes(0);
+    const black = shot.potted.includes(8) || shot.offTable.includes(8);
     const first = shot.first;
     const sunk = shot.potted.filter(id => group(id));
     const assigned = state.groups[player];
     const wrongFirst = !firstBallLegal(state, balls, 'pool', first, shot);
-    const foul = scratch || wrongFirst || (!shot.railAfterContact && !sunk.length && !black);
+    const foul = scratch || shot.offTable.length > 0 || wrongFirst || (!shot.railAfterContact && !sunk.length && !black);
     if (state.opening && black) {
       respot(g, balls, balls.find(b => b.id === 8), g.w / 4, g.h / 2);
     } else if (black) {
@@ -93,7 +86,8 @@
     if (foul) {
       state.inHand = true;
       balls[0].sunk = true;
-      state.notice = scratch ? '白球落袋' : wrongFirst ? '未先碰到合法目标球' : '碰球后无进球也无吃库';
+      state.notice = shot.offTable.length ? '球离开台面' : scratch ? '白球落袋'
+        : wrongFirst ? '未先碰到合法目标球' : '碰球后无进球也无吃库';
     } else if (wasOpening && black) {
       state.notice = '开球黑八落袋，已复位';
     } else {
@@ -104,20 +98,22 @@
   function finishSnooker(g, state, balls, shot) {
     const player = state.turn;
     const opponent = 1 - player;
-    const scratch = shot.potted.includes(0);
+    const scratch = shot.potted.includes(0) || shot.offTable.includes(0);
     const pots = shot.potted.filter(id => id !== 0);
-    const foul = scratch || !firstBallLegal(state, balls, 'snooker', shot.first, shot)
-      || pots.some(id => !matchesSnookerTarget(id, shot.expected));
+    const ballOn = shot.expected === 'color' && color(shot.first) ? shot.first : shot.expected;
+    const foul = scratch || shot.offTable.length > 0 || !firstBallLegal(state, balls, 'snooker', shot.first, shot)
+      || pots.some(id => !matchesSnookerTarget(id, ballOn));
     const redsLeft = balls.some(b => !b.sunk && red(b.id));
     const wasClear = state.phase === 'clear';
     const wasFinalBlack = wasClear && state.clear === 5;
-    for (const id of pots.filter(color).reverse().sort((a, b) => points(b) - points(a))) {
+    for (const id of [...pots, ...shot.offTable].filter(color).sort((a, b) => points(b) - points(a))) {
       if (!wasClear || foul) respot(g, balls, balls.find(b => b.id === id), ...spots(g)[id]);
     }
     if (foul) {
-      const penalty = Math.max(4, points(shot.expected), points(shot.first), ...pots.map(points));
+      const penalty = Math.max(4, points(ballOn), points(shot.first), ...pots.map(points), ...shot.offTable.map(points));
       state.score[opponent] += penalty;
-      state.notice = `${scratch ? '白球落袋' : '触球或入袋犯规'} · 对手 +${penalty} 分`;
+      const reason = shot.offTable.length ? '球离开台面' : scratch ? '白球落袋' : '触球或入袋犯规';
+      state.notice = `${reason} · 对手 +${penalty} 分`;
       state.inHand = scratch;
     } else if (pots.length) {
       const earned = pots.reduce((sum, id) => sum + points(id), 0);
@@ -141,7 +137,6 @@
       if (!foul && pots.length) state.clear++;
     } else if (state.phase === 'red' && !foul && pots.length) {
       state.phase = 'color';
-      state.nomination = 'black';
     } else {
       state.phase = redsLeft ? 'red' : 'clear';
     }
@@ -153,17 +148,17 @@
       else finishSnooker(g, state, balls, shot);
       return;
     }
-    const scratch = shot.potted.includes(0);
+    const scratch = shot.potted.includes(0) || shot.offTable.includes(0);
     const count = shot.potted.length - Number(scratch);
     state.opening = false;
     if (scratch) {
       state.inHand = true;
-      state.notice = '白球落袋';
+      state.notice = shot.offTable.includes(0) ? '白球离开台面' : '白球落袋';
       return;
     }
     state.notice = count ? `进球 ${count} 颗` : '单击或滑动台面瞄准，滚轮微调';
   }
 
-  globalThis.CueRules = {newState, begin, finish, group, groupNames, countGroup, targetLabel, colorIds, colorNames, nominated, available,
+  globalThis.CueRules = {newState, begin, finish, group, groupNames, countGroup, targetLabel, colorIds, colorNames,
     firstBallLegal, timeOut, placementArea};
 })();

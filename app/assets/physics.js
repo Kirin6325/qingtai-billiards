@@ -3,6 +3,7 @@
 (() => {
   const STEP = 1 / 300;
   const MAX_SPIN = .78;
+  const GRAVITY = 9810;
   const COLORS = {
     0: '#f4f1da', 1: '#e6ba37', 2: '#2859be', 3: '#c33a37', 4: '#7743a3',
     5: '#e78236', 6: '#27844f', 7: '#873b38', 8: '#1d2020',
@@ -37,23 +38,32 @@
       cornerJaw.slice().reverse().map(([x, y]) => [y, h - x])
     );
     const top = [upperLeft, upperLeft.map(([x, y]) => [w - x, y])];
-    const edges = [...top, ...top.map(path => path.map(([x, y]) => [x, h - y])),
-      left, left.map(([x, y]) => [w - x, y])];
-    const segments = edges.flatMap(path => path.slice(1).map(([x, y], i) => {
-      const [ax, ay] = path[i];
-      return {x: ax, y: ay, dx: x - ax, dy: y - ay, length2: (x - ax) ** 2 + (y - ay) ** 2};
-    }));
-    const pockets = [
-      {x: -25, y: -25, side: false}, {x: w / 2, y: -42, side: true},
-      {x: w + 25, y: -25, side: false}, {x: -25, y: h + 25, side: false},
-      {x: w / 2, y: h + 42, side: true}, {x: w + 25, y: h + 25, side: false}
+    const cushions = [
+      ...top.map(path => ({path, outwardX: 0, outwardY: -1})),
+      ...top.map(path => ({path: path.map(([x, y]) => [x, h - y]), outwardX: 0, outwardY: 1})),
+      {path: left, outwardX: -1, outwardY: 0},
+      {path: left.map(([x, y]) => [w - x, y]), outwardX: 1, outwardY: 0}
     ];
-    return {mode, w, h, r, baulk, edges, segments, pockets, cornerWidth, sideWidth, rail: pool ? 110 : 120,
+    const segments = cushions.flatMap(({path}) => path.slice(1).map(([x, y], i) => {
+      const [ax, ay] = path[i];
+      const dx = x - ax;
+      const dy = y - ay;
+      const length = Math.hypot(dx, dy);
+      return {x: ax, y: ay, dx, dy, length, nx: -dy / length, ny: dx / length};
+    }));
+    const diagonal = Math.SQRT1_2;
+    const pockets = [
+      [-25, -25, diagonal, diagonal], [w / 2, -40, 0, 1], [w + 25, -25, -diagonal, diagonal],
+      [-25, h + 25, diagonal, -diagonal], [w / 2, h + 40, 0, -1], [w + 25, h + 25, -diagonal, -diagonal]
+    ].map(([x, y, inwardX, inwardY], index) => ({x, y, inwardX, inwardY, index,
+      radius: inwardX === 0 ? sideWidth * .63 : cornerWidth * .65}));
+    return {mode, w, h, r, baulk, cushions, segments, pockets, rail: pool ? 110 : 120,
+      cushionHeight: r * (pool ? 1.27 : 1.35),
       sliding: pool ? .19 : .18, rolling: pool ? .018 : .014, cushion: pool ? .79 : .81};
   }
 
-  function ball(id, x, y) {
-    return {id, x, y, vx: 0, vy: 0, wx: 0, wy: 0, wz: 0, rotation: 0, sunk: false};
+  function ball(g, id, x, y) {
+    return {id, x, y, z: g.r, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, rotation: 0, pocket: -1, sunk: false};
   }
 
   function spots(g) {
@@ -73,18 +83,26 @@
     let index = 0;
     for (let row = 0; row < 5; row++) {
       for (let column = 0; column <= row; column++) {
-        balls.push(ball(pool ? order[index++] : `red-${index++}`, head - row * distance * Math.sqrt(3) / 2,
+        balls.push(ball(g, pool ? order[index++] : `red-${index++}`, head - row * distance * Math.sqrt(3) / 2,
           g.h / 2 + (column - row / 2) * distance));
       }
     }
     if (!pool) {
-      for (const [id, [x, y]] of Object.entries(spots(g))) balls.push(ball(id, x, y));
+      for (const [id, [x, y]] of Object.entries(spots(g))) balls.push(ball(g, id, x, y));
     }
     return balls;
   }
 
   function startingCue(g) {
-    return ball(0, g.baulk + 100, g.h / 2 + (g.mode === 'pool' ? 0 : 215));
+    return ball(g, 0, g.baulk + 100, g.h / 2 + (g.mode === 'pool' ? 0 : 215));
+  }
+
+  function pocketNear(g, x, y, margin = 0) {
+    return g.pockets.find(p => (x - p.x) ** 2 + (y - p.y) ** 2 < (p.radius + margin) ** 2);
+  }
+
+  function isCloth(g, x, y) {
+    return x >= 0 && x <= g.w && y >= 0 && y <= g.h && !pocketNear(g, x, y);
   }
 
   function canPlace(g, balls, x, y, ignored) {
@@ -95,7 +113,7 @@
   function canPlaceCue(g, balls, x, y, area) {
     if (area === 'break' && x < g.baulk) return false;
     if (area === 'd' && (x < g.baulk || Math.hypot(x - g.baulk, y - g.h / 2) > 292)) return false;
-    if (g.pockets.some(p => Math.hypot(x - p.x, y - p.y) < (p.side ? g.sideWidth : g.cornerWidth) * .69)) return false;
+    if (!isCloth(g, x, y)) return false;
     return canPlace(g, balls, x, y, balls[0]);
   }
 
@@ -110,7 +128,7 @@
     for (let x = left; x <= right; x += g.r) {
       for (let y = g.r; y <= g.h - g.r; y += g.r) {
         if (!canPlaceCue(g, balls, x, y, area)) continue;
-        Object.assign(balls[0], ball(0, x, y));
+        Object.assign(balls[0], ball(g, 0, x, y));
         return;
       }
     }
@@ -130,7 +148,7 @@
         }
       }
     }
-    Object.assign(target, ball(target.id, x, y));
+    Object.assign(target, ball(g, target.id, x, y));
   }
 
   function strike(g, cue, angle, power, side, top) {
@@ -146,12 +164,12 @@
     cue.wz = -speed * side * 2.5 / g.r;
   }
 
-  function move(g, b) {
+  function rubCloth(g, b) {
     const sx = b.vx - g.r * b.wy;
     const sy = b.vy + g.r * b.wx;
     const slip = Math.hypot(sx, sy);
     if (slip > .2) {
-      const amount = Math.min(slip / 3.5, g.sliding * 9810 * STEP) / slip;
+      const amount = Math.min(slip / 3.5, g.sliding * GRAVITY * STEP) / slip;
       const vx = -sx * amount;
       const vy = -sy * amount;
       b.vx += vx;
@@ -160,91 +178,151 @@
       b.wy -= vx * 2.5 / g.r;
     } else {
       const speed = Math.hypot(b.vx, b.vy);
-      const remain = speed > 0 ? Math.max(0, 1 - g.rolling * 9810 * STEP / speed) : 0;
+      const remain = speed > 0 ? Math.max(0, 1 - g.rolling * GRAVITY * STEP / speed) : 0;
       b.vx *= remain;
       b.vy *= remain;
       b.wx = -b.vy / g.r;
       b.wy = b.vx / g.r;
     }
     b.wz *= 1 - 1.25 * STEP;
-    b.rotation = (b.rotation + b.wz * STEP + Math.hypot(b.vx, b.vy) * STEP / g.r * .21) % (2 * Math.PI);
+  }
+
+  function move(g, b) {
+    if (b.z === g.r && b.vz === 0 && isCloth(g, b.x, b.y)) rubCloth(g, b);
+    else b.vz -= GRAVITY * STEP;
     b.x += b.vx * STEP;
     b.y += b.vy * STEP;
+    b.z += b.vz * STEP;
+    b.rotation = (b.rotation + (b.wz + Math.hypot(b.wx, b.wy) * .21) * STEP) % (2 * Math.PI);
+  }
+
+  // The normal points from a towards b, or towards the static surface when b is null.
+  // With unit ball mass, the inertia of a uniform sphere is 2r²/5.
+  function impact(g, a, b, nx, ny, nz, restitution, friction) {
+    const wx = (a.wx + (b?.wx ?? 0)) * g.r;
+    const wy = (a.wy + (b?.wy ?? 0)) * g.r;
+    const wz = (a.wz + (b?.wz ?? 0)) * g.r;
+    const vx = (b?.vx ?? 0) - a.vx - (wy * nz - wz * ny);
+    const vy = (b?.vy ?? 0) - a.vy - (wz * nx - wx * nz);
+    const vz = (b?.vz ?? 0) - a.vz - (wx * ny - wy * nx);
+    const approach = vx * nx + vy * ny + vz * nz;
+    if (approach >= 0) return false;
+    const inverseMass = b ? 2 : 1;
+    const normal = -(1 + restitution) * approach / inverseMass;
+    const tx = vx - approach * nx;
+    const ty = vy - approach * ny;
+    const tz = vz - approach * nz;
+    const slip = Math.hypot(tx, ty, tz);
+    const tangent = slip > 0 ? Math.min(1 / (3.5 * inverseMass), friction * normal / slip) : 0;
+    const ix = nx * normal - tx * tangent;
+    const iy = ny * normal - ty * tangent;
+    const iz = nz * normal - tz * tangent;
+    const dwx = (nz * iy - ny * iz) * 2.5 / g.r;
+    const dwy = (nx * iz - nz * ix) * 2.5 / g.r;
+    const dwz = (ny * ix - nx * iy) * 2.5 / g.r;
+    a.vx -= ix; a.vy -= iy; a.vz -= iz;
+    a.wx += dwx; a.wy += dwy; a.wz += dwz;
+    if (b) {
+      b.vx += ix; b.vy += iy; b.vz += iz;
+      b.wx += dwx; b.wy += dwy; b.wz += dwz;
+    }
+    return true;
   }
 
   function collide(g, a, b, shot) {
     const x = b.x - a.x;
     const y = b.y - a.y;
+    const z = b.z - a.z;
     const diameter = 2 * g.r;
-    if (Math.abs(x) >= diameter || Math.abs(y) >= diameter) return;
-    const d = Math.hypot(x, y);
-    if (d >= diameter) return;
+    const distance2 = x * x + y * y + z * z;
+    if (distance2 >= diameter * diameter) return;
+    const d = Math.sqrt(distance2);
     const nx = d > 0 ? x / d : 1;
     const ny = d > 0 ? y / d : 0;
+    const nz = d > 0 ? z / d : 0;
     const overlap = (diameter - d + .01) / 2;
     a.x -= nx * overlap;
     a.y -= ny * overlap;
+    a.z -= nz * overlap;
     b.x += nx * overlap;
     b.y += ny * overlap;
-    const dx = b.vx - a.vx;
-    const dy = b.vy - a.vy;
-    const approach = dx * nx + dy * ny;
-    if (approach >= 0) return;
-    if (shot.first === null && (a.id === 0 || b.id === 0)) shot.first = a.id === 0 ? b.id : a.id;
-    const normal = -.97 * approach;
-    const slip = -dx * ny + dy * nx - g.r * (a.wz + b.wz);
-    const tangent = clamp(-slip / 7, -.045 * normal, .045 * normal);
-    a.vx -= nx * normal - ny * tangent;
-    a.vy -= ny * normal + nx * tangent;
-    b.vx += nx * normal - ny * tangent;
-    b.vy += ny * normal + nx * tangent;
-    a.wz -= tangent * 2.5 / g.r;
-    b.wz -= tangent * 2.5 / g.r;
+    b.z += nz * overlap;
+    if (impact(g, a, b, nx, ny, nz, .94, .045) && shot.first === null) {
+      if (a.id === 0) shot.first = b.id;
+      else if (b.id === 0) shot.first = a.id;
+    }
   }
 
   function clamp(value, low, high) { return Math.max(low, Math.min(value, high)); }
 
   function hitCushion(g, b, shot) {
+    if (b.pocket >= 0) return;
+    const z = g.cushionHeight - b.z;
+    if (Math.abs(z) >= g.r) return;
     if (b.x >= g.r && b.x <= g.w - g.r && b.y >= g.r && b.y <= g.h - g.r) return;
-    let distance = g.r;
-    let nx = 0;
-    let ny = 0;
+    let distance2 = g.r * g.r;
+    let dx = 0;
+    let dy = 0;
     for (const segment of g.segments) {
       const x = b.x - segment.x;
       const y = b.y - segment.y;
-      const part = clamp((x * segment.dx + y * segment.dy) / segment.length2, 0, 1);
-      const offsetX = x - part * segment.dx;
-      const offsetY = y - part * segment.dy;
-      const d = Math.hypot(offsetX, offsetY);
-      if (d > .0001 && d < distance) {
-        distance = d;
-        nx = offsetX / d;
-        ny = offsetY / d;
+      const part = clamp((x * segment.dx + y * segment.dy) / (segment.length * segment.length), 0, 1);
+      const offsetX = part * segment.dx - x;
+      const offsetY = part * segment.dy - y;
+      const d2 = offsetX * offsetX + offsetY * offsetY + z * z;
+      if (d2 > 1e-8 && d2 < distance2) {
+        distance2 = d2;
+        dx = offsetX;
+        dy = offsetY;
       }
     }
-    if (distance >= g.r) return;
-    b.x += nx * (g.r - distance + .02);
-    b.y += ny * (g.r - distance + .02);
-    const approach = nx * b.vx + ny * b.vy;
-    if (approach >= 0) return;
-    const normal = -(1 + g.cushion) * approach;
-    const tangent = clamp(-(-ny * b.vx + nx * b.vy - g.r * b.wz) / 3.5, -.19 * normal, .19 * normal);
-    b.vx += nx * normal - ny * tangent;
-    b.vy += ny * normal + nx * tangent;
-    b.wz -= tangent * 2.5 / g.r;
-    if (shot.first !== null) shot.railAfterContact = true;
+    if (distance2 >= g.r * g.r) return;
+    const distance = Math.sqrt(distance2);
+    const nx = dx / distance;
+    const ny = dy / distance;
+    const nz = z / distance;
+    const overlap = g.r - distance + .01;
+    // The slab supports a grounded ball during cushion impact.
+    if (nz > 0 && b.z >= g.r && isCloth(g, b.x, b.y)) {
+      const reach = Math.sqrt(g.r * g.r - z * z);
+      const planar = Math.hypot(dx, dy);
+      if (planar > 1e-6) {
+        b.x -= dx / planar * (reach - planar + .01);
+        b.y -= dy / planar * (reach - planar + .01);
+      }
+    } else {
+      b.x -= nx * overlap;
+      b.y -= ny * overlap;
+      b.z -= nz * overlap;
+    }
+    if (impact(g, b, null, nx, ny, nz, g.cushion, .19) && shot.first !== null) shot.railAfterContact = true;
   }
 
-  function fallIntoPocket(g, b, shot) {
-    if (b.x >= 0 && b.x <= g.w && b.y >= 0 && b.y <= g.h) return;
-    const middle = Math.abs(b.x - g.w / 2) <= g.sideWidth / 2 && (b.y < -12 || b.y > g.h + 12);
-    const cornerX = Math.min(b.x, g.w - b.x);
-    const cornerY = Math.min(b.y, g.h - b.y);
-    const corner = cornerX < g.cornerWidth * .65 && cornerY < g.cornerWidth * .65 && cornerX + cornerY < -10;
-    if (middle || corner || b.x < -120 || b.x > g.w + 120 || b.y < -120 || b.y > g.h + 120) {
-      b.sunk = true;
-      b.vx = b.vy = b.wx = b.wy = b.wz = 0;
-      shot.potted.push(b.id);
+  function hitBed(g, b) {
+    if (b.pocket >= 0 || b.z > g.r || !isCloth(g, b.x, b.y)) return;
+    b.z = g.r;
+    if (b.vz < 0) b.vz = b.vz < -350 ? -b.vz * .18 : 0;
+  }
+
+  function hitPocket(g, b, shot) {
+    if (b.pocket < 0 && (b.z > g.r + 6 || isCloth(g, b.x, b.y))) return;
+    const pocket = g.pockets[b.pocket] ?? pocketNear(g, b.x, b.y, g.r * .65);
+    if (!pocket) return;
+    if (b.z < g.r * .60) b.pocket = pocket.index;
+    const x = b.x - pocket.x;
+    const y = b.y - pocket.y;
+    const rear = x * pocket.inwardX + y * pocket.inwardY < 0;
+    const distance = Math.hypot(x, y);
+    const limit = pocket.radius - g.r * (b.pocket >= 0 ? .85 : .55);
+    if (distance > limit && (rear || b.pocket >= 0)) {
+      const nx = x / distance;
+      const ny = y / distance;
+      b.x = pocket.x + limit * nx;
+      b.y = pocket.y + limit * ny;
+      // The back of an open pocket slopes down into the drop, damping a hard shot.
+      const nz = b.pocket < 0 ? .55 : 0;
+      const horizontal = Math.sqrt(1 - nz * nz);
+      if (impact(g, b, null, nx * horizontal, ny * horizontal, nz, .18, .22) && shot.first !== null) shot.railAfterContact = true;
     }
   }
 
@@ -256,26 +334,57 @@
         if (a.sunk) continue;
         for (let j = i + 1; j < balls.length; j++) if (!balls[j].sunk) collide(g, a, balls[j], shot);
         hitCushion(g, a, shot);
+        hitBed(g, a);
       }
     }
-    for (const b of balls) if (!b.sunk) fallIntoPocket(g, b, shot);
-    return balls.some(b => !b.sunk && (Math.hypot(b.vx, b.vy) > 1 || Math.hypot(b.wx, b.wy) * g.r > 2));
+    let moving = false;
+    for (const b of balls) {
+      if (b.sunk) continue;
+      hitPocket(g, b, shot);
+      if (b.z < -g.r * 1.45) {
+        b.sunk = true;
+        const removed = b.pocket >= 0 ? shot.potted : shot.offTable;
+        removed.push(b.id);
+      } else if (b.z !== g.r || b.vz !== 0 || !isCloth(g, b.x, b.y) || Math.hypot(b.vx, b.vy) > 1
+          || Math.hypot(b.wx, b.wy) * g.r > 2) {
+        moving = true;
+      } else {
+        b.vx = b.vy = b.wx = b.wy = b.wz = 0;
+      }
+    }
+    return moving;
+  }
+
+  function circleEntry(x, y, dx, dy, r) {
+    const forward = x * dx + y * dy;
+    if (forward <= 0) return Infinity;
+    const cross = x * dy - y * dx;
+    const discriminant = r * r - cross * cross;
+    return discriminant < 0 ? Infinity : Math.max(0, forward - Math.sqrt(discriminant));
   }
 
   function trace(g, balls, origin, dx, dy, limit = Infinity) {
-    const railX = Math.abs(dx) < 1e-9 ? Infinity : ((dx > 0 ? g.w - g.r : g.r) - origin.x) / dx;
-    const railY = Math.abs(dy) < 1e-9 ? Infinity : ((dy > 0 ? g.h - g.r : g.r) - origin.y) / dy;
-    let distance = Math.max(0, Math.min(railX, railY, limit));
+    let distance = Math.min(g.w + g.h, limit);
+    const railRadius = Math.sqrt(g.r * g.r - (g.cushionHeight - g.r) ** 2);
+    for (const s of g.segments) {
+      const x = s.x - origin.x;
+      const y = s.y - origin.y;
+      distance = Math.min(distance, circleEntry(x, y, dx, dy, railRadius),
+        circleEntry(x + s.dx, y + s.dy, dx, dy, railRadius));
+      const across = dx * s.nx + dy * s.ny;
+      if (Math.abs(across) < 1e-9) continue;
+      const offset = -x * s.nx - y * s.ny;
+      if (offset * across >= 0) continue;
+      const t = (Math.sign(offset) * railRadius - offset) / across;
+      if (t < 0 || t >= distance) continue;
+      const along = ((t * dx - x) * s.dx + (t * dy - y) * s.dy) / s.length;
+      if (along >= 0 && along <= s.length) distance = t;
+    }
+    for (const p of g.pockets) distance = Math.min(distance, circleEntry(p.x - origin.x, p.y - origin.y, dx, dy, p.radius));
     let target;
     for (const b of balls) {
       if (b.id === 0 || b.id === origin.id || b.sunk) continue;
-      const x = b.x - origin.x;
-      const y = b.y - origin.y;
-      const forward = x * dx + y * dy;
-      const cross = x * dy - y * dx;
-      const discriminant = (2 * g.r) ** 2 - cross ** 2;
-      if (forward <= 0 || discriminant < 0) continue;
-      const contact = Math.max(0, forward - Math.sqrt(discriminant));
+      const contact = circleEntry(b.x - origin.x, b.y - origin.y, dx, dy, 2 * g.r);
       if (contact < distance) { distance = contact; target = b; }
     }
     return {x: origin.x + dx * distance, y: origin.y + dy * distance, distance, target};
@@ -300,5 +409,5 @@
     return hit;
   }
 
-  globalThis.CuePhysics = {STEP, MAX_SPIN, COLORS, ball, tableGeometry, rack, spots, canPlaceCue, restoreCue, respot, strike, step, ray, clamp};
+  globalThis.CuePhysics = {STEP, MAX_SPIN, COLORS, ball, tableGeometry, rack, spots, isCloth, canPlaceCue, restoreCue, respot, strike, step, ray, clamp};
 })();

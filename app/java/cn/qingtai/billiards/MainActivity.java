@@ -6,11 +6,16 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.DisplayCutout;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceError;
@@ -43,6 +48,7 @@ public final class MainActivity extends Activity {
     private static final String LOCAL_PAGE = "file:///android_asset/index.html";
     private static final String ASSET_ROOT = "file:///android_asset/";
     private static final String BRIDGE = "CueAndroid";
+    private static final int BACKGROUND = Color.rgb(16, 26, 22);
     private WebView web;
     private InAppUpdater updater;
     private final ExecutorService scans = Executors.newSingleThreadExecutor();
@@ -55,13 +61,14 @@ public final class MainActivity extends Activity {
     private volatile RoomServer room;
     private RoomDiscovery discovery;
     private int roomVersion;
+    private String safeAreaScript = "";
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         updater = new InAppUpdater(this);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        configureWindow();
         web = new WebView(this);
-        web.setBackgroundColor(Color.rgb(16, 26, 22));
+        web.setBackgroundColor(BACKGROUND);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setUserAgentString(web.getSettings().getUserAgentString() + " QingtaiApk/" + updater.installedVersion());
         web.getSettings().setDomStorageEnabled(true);
@@ -90,6 +97,7 @@ public final class MainActivity extends Activity {
             }
 
             @Override public void onPageFinished(WebView view, String url) {
+                if (allowed(Uri.parse(url))) applySafeArea();
                 if (LOCAL_PAGE.equals(url)) {
                     if (returnToRooms) {
                         returnToRooms = false;
@@ -101,17 +109,70 @@ public final class MainActivity extends Activity {
             }
         });
         FrameLayout viewport = new FrameLayout(this);
-        viewport.setBackgroundColor(Color.rgb(16, 26, 22));
+        viewport.setBackgroundColor(BACKGROUND);
         viewport.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        if (Build.VERSION.SDK_INT >= 28) viewport.setOnApplyWindowInsetsListener((view, insets) -> {
-            DisplayCutout cutout = insets.getDisplayCutout();
-            if (cutout == null) view.setPadding(0, 0, 0, 0);
-            else view.setPadding(cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(), cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
+        viewport.setOnApplyWindowInsetsListener((view, insets) -> {
+            recordSafeArea(insets);
             return insets;
         });
         setContentView(viewport);
         hideSystemBars();
+        viewport.requestApplyInsets();
         loadLocal();
+    }
+
+    private void configureWindow() {
+        Window window = getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setBackgroundDrawable(new ColorDrawable(BACKGROUND));
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams layout = window.getAttributes();
+            layout.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
+                ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(layout);
+        }
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
+    }
+
+    private void recordSafeArea(WindowInsets insets) {
+        DisplayCutout cutout = Build.VERSION.SDK_INT >= 28 ? insets.getDisplayCutout() : null;
+        int left = cutout == null ? 0 : cutout.getSafeInsetLeft();
+        int top = cutout == null ? 0 : cutout.getSafeInsetTop();
+        int right = cutout == null ? 0 : cutout.getSafeInsetRight();
+        int bottom = cutout == null ? 0 : cutout.getSafeInsetBottom();
+        int keyboard = 0;
+        if (Build.VERSION.SDK_INT >= 29) {
+            Insets gestures = Build.VERSION.SDK_INT >= 30 ? insets.getInsets(WindowInsets.Type.mandatorySystemGestures())
+                : insets.getMandatorySystemGestureInsets();
+            left = Math.max(left, gestures.left);
+            top = Math.max(top, gestures.top);
+            right = Math.max(right, gestures.right);
+            bottom = Math.max(bottom, gestures.bottom);
+        }
+        if (Build.VERSION.SDK_INT >= 30) keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom;
+        float density = getResources().getDisplayMetrics().density;
+        String[] sides = {"left", "top", "right", "bottom", "keyboard"};
+        int[] pixels = {left, top, right, bottom, keyboard};
+        StringBuilder script = new StringBuilder("(() => { const css = document.documentElement?.style; if (!css) return;");
+        for (int i = 0; i < sides.length; i++) {
+            int cssPixels = (int) Math.ceil(pixels[i] / density);
+            script.append("css.setProperty('--native-").append(sides[i]).append("','").append(cssPixels).append("px');");
+        }
+        String next = script.append("})()").toString();
+        if (next.equals(safeAreaScript)) return;
+        safeAreaScript = next;
+        applySafeArea();
+    }
+
+    private void applySafeArea() {
+        if (!safeAreaScript.isEmpty()) web.evaluateJavascript(safeAreaScript, null);
     }
 
     private boolean allowed(Uri url) {
@@ -130,6 +191,14 @@ public final class MainActivity extends Activity {
     }
 
     private void hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.systemBars());
+                return;
+            }
+        }
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
             | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
@@ -146,6 +215,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        hideSystemBars();
         updater.onForeground();
     }
 

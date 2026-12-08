@@ -12,4 +12,6 @@
 
 在 Windows 上使用 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0，运行 `.\build-apk.ps1 -Sdk <SDK目录> -Jdk <JDK目录>`。签名后的 APK 位于 `dist/`。
 
+运行 `node --test tests/billiards.test.cjs` 可检查球体碰撞、袋口、加塞反弹和斯诺克判罚。
+
 发布新版时，递增 `app/AndroidManifest.xml` 中的 `versionCode`，更新 `versionName`，然后沿用同一枚签名密钥打包。在 `CHANGELOG.md` 中补充中文更新说明，再把本次条目放在 GitHub 正式 Release 的 `## 更新日志` 下。标签使用 `v版本号`，附件使用 `Qingtai-版本号.apk`。`Sync Gitee` 工作流会同步 `main`、标签、发布说明和已签名 APK。需要补发某个版本时，可以在 Actions 手动运行该工作流并填写版本标签。发布权限使用仓库机密 `GITEE_TOKEN`。

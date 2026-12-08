@@ -76,8 +76,8 @@
     }
 
     for (const p of g.pockets) {
-      const radius = (p.side ? g.sideWidth : g.cornerWidth) * .69;
-      dot(ctx, p.x, p.y, radius + 9, '#261b15');
+      const {radius} = p;
+      dot(ctx, p.x, p.y, radius + 6, '#261b15');
       const cavity = ctx.createRadialGradient(p.x, p.y, radius * .15, p.x, p.y, radius);
       cavity.addColorStop(0, '#070b08');
       cavity.addColorStop(.72, '#0f1310');
@@ -87,15 +87,18 @@
 
     ctx.lineJoin = 'round';
     ctx.lineCap = 'butt';
-    for (const path of g.edges) {
+    for (const {path, outwardX, outwardY} of g.cushions) {
       ctx.beginPath();
       for (const [index, [x, y]] of path.entries()) index ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-      ctx.lineWidth = 33;
-      ctx.strokeStyle = pool ? '#174231' : '#1a492c';
-      ctx.stroke();
-      ctx.lineWidth = 22;
-      ctx.strokeStyle = pool ? '#326b4f' : '#377950';
-      ctx.stroke();
+      for (let index = path.length - 1; index >= 0; index--) {
+        const [x, y] = path[index];
+        ctx.lineTo(x + outwardX * 29, y + outwardY * 29);
+      }
+      ctx.closePath();
+      ctx.fillStyle = pool ? '#326b4f' : '#377950';
+      ctx.fill();
+      ctx.beginPath();
+      for (const [index, [x, y]] of path.entries()) index ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#afd5a85e';
       ctx.stroke();
@@ -117,12 +120,24 @@
     }
   }
 
-  function drawBall(ctx, b, r) {
+  function drawBall(ctx, g, b) {
+    if (b.sunk || b.z <= -g.r) return;
+    const pocket = g.pockets[b.pocket];
+    const r = b.z < 0 ? Math.sqrt(g.r * g.r - b.z * b.z) : g.r;
+    if (r < .5) return;
     const pool = typeof b.id === 'number';
     const stripe = pool && b.id > 8;
     const color = COLORS[stripe ? b.id - 8 : String(b.id).split('-')[0]];
-    dot(ctx, b.x + r * .16, b.y + r * .25, r * 1.1, '#08130b80');
     ctx.save();
+    if (pocket) {
+      ctx.beginPath();
+      ctx.arc(pocket.x, pocket.y, pocket.radius, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.globalAlpha = .55 + .45 * Math.max(0, b.z / g.r);
+    } else if (b.z >= 0) {
+      const lift = Math.max(0, (b.z - g.r) * .32);
+      dot(ctx, b.x + r * .16 + lift, b.y + r * .25 + lift, r * 1.04, '#08130b80');
+    }
     ctx.translate(b.x, b.y);
     dot(ctx, 0, 0, r, stripe ? '#ece7d0' : color);
     ctx.clip();
@@ -221,8 +236,8 @@
       density = pixelRatio;
       canvas.width = layer.width = Math.max(1, Math.round(width * density));
       canvas.height = layer.height = Math.max(1, Math.round(height * density));
-      const scale = Math.max(.0001, Math.min((width - 14) / (g.w + 2 * g.rail), (height - 11) / (g.h + 2 * g.rail)));
-      transform = {scale, x: (width - g.w * scale) / 2, y: (height - g.h * scale) / 2 - 2};
+      const scale = Math.max(.0001, Math.min((width - 14) / (g.w + 2 * g.rail), (height - 14) / (g.h + 2 * g.rail)));
+      transform = {scale, x: (width - g.w * scale) / 2, y: (height - g.h * scale) / 2};
       bg.setTransform(density * scale, 0, 0, density * scale, density * transform.x, density * transform.y);
       drawTable(bg, g);
     }
@@ -248,7 +263,7 @@
         ctx.stroke();
       }
       if (aim && !balls[0].sunk) drawAim(ctx, g, balls, aim);
-      for (const b of balls) if (!b.sunk) drawBall(ctx, b, g.r);
+      for (const b of balls) drawBall(ctx, g, b);
     }
 
     function point(event, g) {

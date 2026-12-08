@@ -133,7 +133,6 @@
   function showStatus() {
     const sideControls = canAim();
     for (const id of ['aim-left', 'aim-right', 'spin', 'center-hit', 'power', 'shoot']) $(id).disabled = !sideControls;
-    $('rack').disabled = session === 'guest' || shot !== null || networkBusy || emergency;
     wheel.setAttribute('aria-disabled', String(!sideControls));
     $('match-mode').textContent = modeNames[mode];
     $('spec').textContent = `${geometry.w} × ${geometry.h} mm · 球径 ${geometry.r * 2} mm`;
@@ -152,7 +151,7 @@
       if (area && controlsAllowed()) {
         const hint = {break: '按住白球，在发球线后摆球', d: '按住白球，在 D 区摆球', table: '按住白球，在台面空位摆球'}[area];
         notice = rules.notice.startsWith('单击') ? hint : `${notice} · ${hint}`;
-      } else if (!practice && mode === 'snooker') notice = `${notice} · 目标 ${R.targetLabel(rules, balls)}`;
+      } else if (!practice && mode === 'snooker') notice = `${notice} · 目标 ${R.targetLabel(rules)}`;
     }
     $('notice').textContent = notice;
     for (let i = 0; i < 2; i++) {
@@ -164,16 +163,6 @@
         : group ? `${R.groupNames[group]} ${7 - R.countGroup(balls, group)}/7` : '未分组';
     }
     showBallLists(practice);
-    const showColors = !practice && mode === 'snooker' && rules.phase === 'color' && !moving && rules.winner === null;
-    const colorRow = $('colors');
-    colorRow.hidden = !showColors;
-    if (showColors) {
-      const selected = R.nominated(rules, balls);
-      for (const button of colorRow.querySelectorAll('button')) {
-        button.disabled = !controlsAllowed() || !R.available(balls, button.dataset.ball);
-        button.setAttribute('aria-pressed', String(button.dataset.ball === selected));
-      }
-    }
     const activeRoom = networkSession();
     const emergencyButton = $('emergency');
     emergencyButton.hidden = !activeRoom;
@@ -337,7 +326,7 @@
     native.publish(JSON.stringify({v: 1, frame: ++lastFrame, revision, mode, rules, moving: Boolean(shot),
       emergency, pauseVersion, clockRemaining: remainingTime(lastPublication), clockRunning: deadline !== null,
       aim: publishedAim ? {angle: publishedAim.angle, side: publishedAim.side, power: publishedAim.power} : null,
-      balls: balls.map(b => [b.id, b.x, b.y, b.rotation, b.sunk])}));
+      balls: balls.map(b => [b.id, b.x, b.y, b.rotation, b.sunk, b.z, b.pocket])}));
   }
 
   function receiveFrame(frame) {
@@ -359,7 +348,7 @@
     if (!sameTable) geometry = P.tableGeometry(mode);
     priorPositions = sameTable && frame.moving && remoteMoving ? balls : null;
     arrivalTime = now;
-    balls = frame.balls.map(([id, x, y, rotation, sunk]) => ({id, x, y, rotation, sunk}));
+    balls = frame.balls.map(([id, x, y, rotation, sunk, z = geometry.r, pocket = -1]) => ({id, x, y, z, rotation, pocket, sunk}));
     rules = frame.rules;
     remoteMoving = frame.moving;
     remoteReady = true;
@@ -398,10 +387,7 @@
       syncClock(now);
     } else if (action.kind === 'place' && rules.inHand) {
       if (![action.x, action.y].every(Number.isFinite) || !P.canPlaceCue(geometry, balls, action.x, action.y, placementArea())) return false;
-      Object.assign(balls[0], P.ball(0, action.x, action.y));
-    } else if (action.kind === 'nominate' && mode === 'snooker' && rules.phase === 'color' &&
-        R.colorIds.includes(action.ball) && R.available(balls, action.ball)) {
-      rules.nomination = action.ball;
+      Object.assign(balls[0], P.ball(geometry, 0, action.x, action.y));
     } else {
       return false;
     }
@@ -462,7 +448,7 @@
     drawClock(now);
     const frozen = emergency || (room.open && !networkSession());
     if (shot && !frozen) {
-      const previousPots = shot.potted.length;
+      const removed = shot.potted.length + shot.offTable.length;
       accumulator += elapsed;
       while (accumulator >= P.STEP && shot) {
         accumulator -= P.STEP;
@@ -480,7 +466,7 @@
           publish();
         }
       }
-      if (shot && shot.potted.length !== previousPots) showStatus();
+      if (shot && shot.potted.length + shot.offTable.length !== removed) showStatus();
       dirty = true;
       if (shot && now - lastPublication >= 55) publish();
     }
@@ -496,7 +482,8 @@
         : remoteMoving && priorPositions ? balls.map((b, i) => {
         const prior = priorPositions[i];
         return b.sunk || prior.sunk || b.id !== prior.id ? b : {...b,
-          x: prior.x + (b.x - prior.x) * interpolation, y: prior.y + (b.y - prior.y) * interpolation};
+          x: prior.x + (b.x - prior.x) * interpolation, y: prior.y + (b.y - prior.y) * interpolation,
+          z: prior.z + (b.z - prior.z) * interpolation};
       }) : balls;
       view.draw(geometry, shownBalls, guide, area);
       dirty = false;
@@ -524,7 +511,7 @@
   }
 
   function onEmptyCloth(point) {
-    return point.x >= 0 && point.x <= geometry.w && point.y >= 0 && point.y <= geometry.h
+    return P.isCloth(geometry, point.x, point.y)
       && !balls.some(b => !b.sunk && Math.hypot(b.x - point.x, b.y - point.y) <= geometry.r);
   }
 
@@ -534,7 +521,7 @@
     const x = point.x + placementDrag.offsetX;
     const y = point.y + placementDrag.offsetY;
     if (!P.canPlaceCue(geometry, balls, x, y, placementArea())) return;
-    placementDrag.cue = P.ball(0, x, y);
+    placementDrag.cue = P.ball(geometry, 0, x, y);
     dirty = true;
   }
 
@@ -637,23 +624,7 @@
     dirty = true;
   };
   $('shoot').onclick = () => dispatch({kind: 'shoot', angle: localAngle, power, side, top});
-  $('rack').onclick = () => reset();
   $('emergency').onclick = () => dispatch({kind: 'emergency', paused: !emergency, pauseVersion});
-
-  const colorRow = $('colors');
-  const caption = document.createElement('span');
-  caption.textContent = '指定彩球';
-  colorRow.append(caption);
-  for (const id of R.colorIds) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.dataset.ball = id;
-    const swatch = document.createElement('i');
-    swatch.style.setProperty('--color', P.COLORS[id]);
-    button.append(swatch, `${R.colorNames[id]}球`);
-    button.onclick = () => dispatch({kind: 'nominate', ball: id});
-    colorRow.append(button);
-  }
 
   function selectLocal(nextSession, nextScreen) {
     if (session === 'host') native.stopRoom();
@@ -958,6 +929,7 @@
 
   setAngle(Math.PI);
   showStatus();
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => { dirty = true; }).observe(table);
   window.addEventListener('resize', () => { dirty = true; });
   requestAnimationFrame(chartFrame);
   if (browserGuest) joinBrowser();
