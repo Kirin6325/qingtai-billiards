@@ -20,6 +20,13 @@
     ctx.fill();
   }
 
+  function follow(ctx, points, closed = false) {
+    ctx.beginPath();
+    ctx.moveTo(...points[0]);
+    for (let i = 1; i < points.length; i++) ctx.lineTo(...points[i]);
+    if (closed) ctx.closePath();
+  }
+
   function drawTable(ctx, g) {
     const {w, h, rail: r} = g;
     rounded(ctx, -r, -r + 17, w + r * 2, h + r * 2, 65);
@@ -47,7 +54,7 @@
     felt.addColorStop(0, pool ? '#338765' : '#41894f');
     felt.addColorStop(.64, pool ? '#21664e' : '#2d6d42');
     felt.addColorStop(1, pool ? '#17513c' : '#1d5231');
-    rounded(ctx, -30, -30, w + 60, h + 60, 25);
+    follow(ctx, g.bed, true);
     ctx.fillStyle = felt;
     ctx.fill();
     ctx.save();
@@ -75,32 +82,47 @@
       for (const [x, y] of Object.values(CuePhysics.spots(g))) dot(ctx, x, y, 5.2, '#f4edd38f');
     }
 
-    for (const p of g.pockets) {
-      const {radius} = p;
-      dot(ctx, p.x, p.y, radius + 6, '#261b15');
-      const cavity = ctx.createRadialGradient(p.x, p.y, radius * .15, p.x, p.y, radius);
-      cavity.addColorStop(0, '#070b08');
-      cavity.addColorStop(.72, '#0f1310');
-      cavity.addColorStop(1, '#25241c');
-      dot(ctx, p.x, p.y, radius, cavity);
-    }
-
     ctx.lineJoin = 'round';
     ctx.lineCap = 'butt';
     for (const {path, outwardX, outwardY} of g.cushions) {
-      ctx.beginPath();
-      for (const [index, [x, y]] of path.entries()) index ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-      for (let index = path.length - 1; index >= 0; index--) {
-        const [x, y] = path[index];
-        ctx.lineTo(x + outwardX * 29, y + outwardY * 29);
-      }
-      ctx.closePath();
-      ctx.fillStyle = pool ? '#326b4f' : '#377950';
+      const backEdge = width => path.slice().reverse().map(([x, y], i) => {
+        const end = Math.min(i, path.length - 1 - i);
+        const offset = width * (.28 + .72 * Math.min(1, end / 10));
+        return [x + outwardX * offset, y + outwardY * offset];
+      });
+      const backing = backEdge(36);
+      follow(ctx, path.concat(backing), true);
+      ctx.fillStyle = pool ? '#285840' : '#2b633e';
       ctx.fill();
-      ctx.beginPath();
-      for (const [index, [x, y]] of path.entries()) index ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      const bevel = backEdge(25);
+      follow(ctx, path.concat(bevel), true);
+      ctx.fillStyle = pool ? '#39755a' : '#408457';
+      ctx.fill();
+      follow(ctx, path);
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#afd5a85e';
+      ctx.stroke();
+    }
+
+    for (const p of g.pockets) {
+      follow(ctx, p.rear);
+      ctx.strokeStyle = '#241910';
+      ctx.lineWidth = 17;
+      ctx.stroke();
+      ctx.strokeStyle = '#70513a';
+      ctx.lineWidth = 10;
+      ctx.stroke();
+      const cavity = ctx.createLinearGradient(p.mouthX, p.mouthY,
+        p.mouthX - p.inwardX * p.rearDepth, p.mouthY - p.inwardY * p.rearDepth);
+      cavity.addColorStop(0, '#20241a');
+      cavity.addColorStop(.55, '#070b08');
+      cavity.addColorStop(1, '#191710');
+      follow(ctx, p.opening, true);
+      ctx.fillStyle = cavity;
+      ctx.fill();
+      follow(ctx, p.slate);
+      ctx.strokeStyle = '#a3c49d74';
+      ctx.lineWidth = 2.6;
       ctx.stroke();
     }
 
@@ -260,8 +282,7 @@
       if (clipped) {
         ctx.save();
         if (pocket) {
-          ctx.beginPath();
-          ctx.arc(pocket.x, pocket.y, pocket.radius, 0, Math.PI * 2);
+          follow(ctx, pocket.opening, true);
           ctx.clip();
           ctx.globalAlpha = .45 + .55 * Math.max(0, b.z / g.r);
         }

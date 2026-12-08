@@ -17,11 +17,34 @@ function play(g, balls, shot, limit = 2400) {
 }
 
 for (const mode of ['pool', 'snooker']) {
+  test(`${mode}: measured jaw gaps and the pocket axes match the table dimensions`, () => {
+    const g = P.tableGeometry(mode);
+    const [cornerWidth, middleWidth, cushionTop] = mode === 'pool' ? [84, 86, 42] : [83, 87, 39.5];
+    const jaws = g.cushions.flatMap(({path}) => path);
+    assert.equal(g.cushionTop, cushionTop);
+    for (const p of g.pockets) {
+      const isMiddle = p.inwardX === 0;
+      const [a, b] = p.tips.map(([x, y]) => jaws.find(jaw => Math.hypot(x - jaw[0], y - jaw[1]) < 1e-8));
+      assert.ok(a && b);
+      assert.ok(Math.abs(Math.hypot(a[0] - b[0], a[1] - b[1]) - (isMiddle ? middleWidth : cornerWidth)) < 1e-8);
+      if (isMiddle) {
+        assert.equal(p.mouthX, g.w / 2);
+      } else {
+        const insetX = Math.min(p.mouthX, g.w - p.mouthX);
+        const insetY = Math.min(p.mouthY, g.h - p.mouthY);
+        assert.ok(Math.abs(insetX - insetY) < 1e-8);
+      }
+      const lip = p.slate[Math.floor(p.slate.length / 2)];
+      assert.ok(P.isCloth(g, lip[0] + p.inwardX, lip[1] + p.inwardY));
+      assert.ok(!P.isCloth(g, lip[0] - p.inwardX, lip[1] - p.inwardY));
+    }
+  });
+
   test(`${mode}: all six pockets catch a centered slow or hard rolling ball`, () => {
     const g = P.tableGeometry(mode);
     for (const p of g.pockets) {
       for (const speed of [650, 5300]) {
-        const ball = P.ball(g, 1, p.x + p.inwardX * 200, p.y + p.inwardY * 200);
+        const ball = P.ball(g, 1, p.mouthX + p.inwardX * 160, p.mouthY + p.inwardY * 160);
         roll(g, ball, -speed * p.inwardX, -speed * p.inwardY);
         const shot = R.begin(R.newState(mode, true), [ball], mode);
         let droppedBeforePot = false;
@@ -33,6 +56,47 @@ for (const mode of ['pool', 'snooker']) {
         assert.deepEqual(shot.potted, [ball.id]);
         assert.deepEqual(shot.offTable, []);
       }
+    }
+  });
+
+  test(`${mode}: the guide ends on the slate lip or on the rounded jaw as the shot moves off center`, () => {
+    const g = P.tableGeometry(mode);
+    for (const p of g.pockets) {
+      const dx = -p.inwardX;
+      const dy = -p.inwardY;
+      const aim = Math.atan2(dy, dx);
+      const center = P.ball(g, 0, p.mouthX - dx * 190, p.mouthY - dy * 190);
+      const drop = P.ray(g, [center], aim, 0);
+      assert.ok(Math.abs(drop.distance - (190 + p.shelf)) < 1e-8);
+      for (const side of [-1, 1]) {
+        const offset = side * p.width * .375;
+        const cue = P.ball(g, 0, center.x + dy * offset, center.y - dx * offset);
+        const jaw = P.ray(g, [cue], aim, 0);
+        assert.ok(jaw.distance < 190);
+        roll(g, cue, dx * 900, dy * 900);
+        const shot = {...R.begin(R.newState(mode, true), [cue], mode), first: 1};
+        for (let tick = 0; tick < 100 && !shot.railAfterContact; tick++) P.step(g, [cue], shot);
+        assert.ok(shot.railAfterContact);
+        assert.ok(Math.hypot(cue.x - jaw.x, cue.y - jaw.y) < 3);
+        assert.equal(cue.pocket, -1);
+        assert.equal(cue.z, g.r);
+      }
+    }
+  });
+
+  test(`${mode}: a hard glancing shot cannot pass through the middle pocket liner`, () => {
+    const g = P.tableGeometry(mode);
+    const p = g.pockets[1];
+    for (const [turn, offset] of [[-55, 35], [-40, 35], [40, -35], [55, -35]]) {
+      const angle = -Math.PI / 2 + turn * Math.PI / 180;
+      const dx = Math.cos(angle);
+      const dy = Math.sin(angle);
+      const target = P.ball(g, 1, p.mouthX - offset - dx * 110, p.mouthY - dy * 110);
+      roll(g, target, dx * 5300, dy * 5300);
+      const shot = R.begin(R.newState(mode, true), [target], mode);
+      play(g, [target], shot);
+      assert.deepEqual(shot.offTable, []);
+      assert.ok(target.sunk || P.isCloth(g, target.x, target.y));
     }
   });
 

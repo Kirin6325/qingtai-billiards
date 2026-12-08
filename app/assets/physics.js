@@ -11,29 +11,78 @@
     blue: '#3766cf', pink: '#e899a9', black: '#25282a'
   };
 
+  function roundedJaw(tangentX, {radius, turn}, direction) {
+    return Array.from({length: 25}, (_, i) => {
+      const angle = turn * i / 24;
+      return [tangentX + direction * radius * Math.sin(angle), -2 * radius * Math.sin(angle / 2) ** 2];
+    });
+  }
+
+  function segmentsOf(path) {
+    return path.slice(1).map(([x, y], i) => {
+      const [ax, ay] = path[i];
+      const dx = x - ax;
+      const dy = y - ay;
+      const length = Math.hypot(dx, dy);
+      return {x: ax, y: ay, dx, dy, length, nx: -dy / length, ny: dx / length};
+    });
+  }
+
+  function makePocket(index, mouthX, mouthY, inwardX, inwardY, spec) {
+    const half = spec.width / 2;
+    const lipHalf = half + spec.flare * .44;
+    const rearHalf = half + spec.flare;
+    const linerDepth = spec.shelf + spec.lipCurve + 16;
+    const rearDepth = linerDepth + spec.depth;
+    const at = (u, d) => [mouthX - u * inwardY - d * inwardX, mouthY + u * inwardX - d * inwardY];
+    const tips = [at(-half, 0), at(half, 0)];
+    const cheeks = [-1, 1].map(side => Array.from({length: 9}, (_, i) => {
+      const t = i / 8;
+      return at(side * (half + (lipHalf - half) * t * t), (spec.shelf + spec.lipCurve) * t);
+    }));
+    const slate = Array.from({length: 13}, (_, i) => {
+      const u = (i - 6) / 6;
+      return at(lipHalf * u, spec.shelf + spec.lipCurve * u * u);
+    });
+    const liner = Array.from({length: 25}, (_, i) => {
+      const angle = Math.PI * i / 24;
+      return at(rearHalf * Math.cos(angle), linerDepth + spec.depth * Math.sin(angle));
+    });
+    const rear = [slate.at(-1), ...liner, slate[0]];
+    const opening = [...slate, ...liner];
+    const drop = segmentsOf(slate);
+    const walls = segmentsOf(rear);
+    return {index, mouthX, mouthY, inwardX, inwardY, tips, cheeks, slate, rear, opening, drop, walls,
+      width: spec.width, rearHalf, rearDepth, shelf: spec.shelf};
+  }
+
+  function cheekAt(pocket, [x, y]) {
+    const [tx, ty] = pocket.tips[0];
+    return pocket.cheeks[Math.hypot(x - tx, y - ty) < .01 ? 0 : 1];
+  }
+
   function tableGeometry(mode) {
     const pool = mode === 'pool';
     const w = pool ? 2540 : 3569;
     const h = pool ? 1270 : 1778;
     const r = pool ? 57.15 / 2 : 52.5 / 2;
-    const cornerWidth = pool ? 108 : 98;
-    const sideWidth = pool ? 111 : 104;
     const baulk = pool ? w * .75 : w - 737;
-    const cornerRadius = pool ? 62 : 73;
-    const sideRadius = pool ? 45 : 52;
-    const cornerStart = cornerWidth / Math.SQRT2 + cornerRadius * (Math.sqrt(3) / 2 - .5);
-    const sideStart = w / 2 - sideWidth / 2 - sideRadius * Math.sqrt(3) / 2;
-
-    function arc(x, radius, from, to) {
-      return Array.from({length: 13}, (_, i) => {
-        const angle = from + (to - from) * i / 12;
-        return [x + radius * Math.cos(angle), radius * (Math.sin(angle) - 1)];
-      });
-    }
-
-    const cornerJaw = arc(cornerStart, cornerRadius, Math.PI * 5 / 6, Math.PI / 2);
-    const sideJaw = arc(sideStart, sideRadius, Math.PI / 2, Math.PI / 6);
-    const upperLeft = cornerJaw.concat(sideJaw);
+    // Mouth widths and cushion-top heights are nominal GB/T 22751–2008 values in mm.
+    // The arcs, lip and liner approximate the separate corner and middle pocket profiles.
+    const corner = pool
+      ? {width: 84, radius: 53, turn: Math.PI / 4, shelf: 26, lipCurve: 5, flare: 9, depth: 48}
+      : {width: 83, radius: 57, turn: Math.PI / 4, shelf: 21, lipCurve: 4, flare: 7, depth: 44};
+    const middle = pool
+      ? {width: 86, radius: 26, turn: Math.PI / 2, shelf: 13, lipCurve: 3, flare: 9, depth: 46}
+      : {width: 87, radius: 30, turn: Math.PI / 2, shelf: 11, lipCurve: 3, flare: 7, depth: 44};
+    const cushionTop = pool ? 42 : 39.5;
+    const cornerTipY = -2 * corner.radius * Math.sin(corner.turn / 2) ** 2;
+    const cornerTipX = cornerTipY + corner.width * Math.SQRT1_2;
+    const cornerStart = cornerTipX + corner.radius * Math.sin(corner.turn);
+    const middleStart = w / 2 - middle.width / 2 - middle.radius * Math.sin(middle.turn);
+    const cornerJaw = roundedJaw(cornerStart, corner, -1).reverse();
+    const middleJaw = roundedJaw(middleStart, middle, 1);
+    const upperLeft = cornerJaw.concat(middleJaw);
     const left = cornerJaw.map(([x, y]) => [y, x]).concat(
       cornerJaw.slice().reverse().map(([x, y]) => [y, h - x])
     );
@@ -44,21 +93,33 @@
       {path: left, outwardX: -1, outwardY: 0},
       {path: left.map(([x, y]) => [w - x, y]), outwardX: 1, outwardY: 0}
     ];
-    const segments = cushions.flatMap(({path}) => path.slice(1).map(([x, y], i) => {
-      const [ax, ay] = path[i];
-      const dx = x - ax;
-      const dy = y - ay;
-      const length = Math.hypot(dx, dy);
-      return {x: ax, y: ay, dx, dy, length, nx: -dy / length, ny: dx / length};
-    }));
     const diagonal = Math.SQRT1_2;
+    const inset = (cornerTipX + cornerTipY) / 2;
+    const middleTipY = middleJaw.at(-1)[1];
     const pockets = [
-      [-25, -25, diagonal, diagonal], [w / 2, -40, 0, 1], [w + 25, -25, -diagonal, diagonal],
-      [-25, h + 25, diagonal, -diagonal], [w / 2, h + 40, 0, -1], [w + 25, h + 25, -diagonal, -diagonal]
-    ].map(([x, y, inwardX, inwardY], index) => ({x, y, inwardX, inwardY, index,
-      radius: inwardX === 0 ? sideWidth * .63 : cornerWidth * .65}));
-    return {mode, w, h, r, baulk, cushions, segments, pockets, rail: pool ? 110 : 120,
-      cushionHeight: r * (pool ? 1.27 : 1.35),
+      [inset, inset, diagonal, diagonal], [w / 2, middleTipY, 0, 1], [w - inset, inset, -diagonal, diagonal],
+      [inset, h - inset, diagonal, -diagonal], [w / 2, h - middleTipY, 0, -1], [w - inset, h - inset, -diagonal, -diagonal]
+    ].map(([x, y, ix, iy], index) => makePocket(index, x, y, ix, iy, ix === 0 ? middle : corner));
+    // Walk the perimeter clockwise. Each jaw runs through its narrowest point
+    // and then flares to the slate edge, where it meets the pocket liner.
+    const perimeter = [[0, false, 1], [1, true, 2], [5, false, 5],
+      [3, false, 4], [2, true, 3], [4, true, 0]];
+    const bed = perimeter.flatMap(([cushionIndex, reverse, pocketIndex], i) => {
+      const cushion = cushions[cushionIndex];
+      const {path} = cushion;
+      const nose = reverse ? path.slice().reverse() : path;
+      const previous = pockets[perimeter[(i + perimeter.length - 1) % perimeter.length][2]];
+      const destination = pockets[pocketIndex];
+      const start = cheekAt(previous, nose[0]);
+      const end = cheekAt(destination, nose.at(-1));
+      const extended = start.slice(1).reverse().concat(nose, end.slice(1));
+      const edge = end === destination.cheeks[0] ? destination.slate : destination.slate.slice().reverse();
+      cushion.path = reverse ? extended.slice().reverse() : extended;
+      return extended.concat(edge.slice(1, -1));
+    });
+    const segments = cushions.flatMap(({path}) => segmentsOf(path));
+    return {mode, w, h, r, baulk, cushions, segments, pockets, bed, rail: pool ? 110 : 120, cushionTop,
+      cushionHeight: cushionTop - (pool ? 5.5 : 4),
       sliding: pool ? .19 : .18, rolling: pool ? .018 : .014, cushion: pool ? .79 : .81};
   }
 
@@ -97,12 +158,20 @@
     return ball(g, 0, g.baulk + 100, g.h / 2 + (g.mode === 'pool' ? 0 : 215));
   }
 
-  function pocketNear(g, x, y, margin = 0) {
-    return g.pockets.find(p => (x - p.x) ** 2 + (y - p.y) ** 2 < (p.radius + margin) ** 2);
+  function contains(path, x, y) {
+    let inside = false;
+    for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
+      const [ax, ay] = path[j];
+      const [bx, by] = path[i];
+      if ((ay > y) !== (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)) inside = !inside;
+    }
+    return inside;
   }
 
   function isCloth(g, x, y) {
-    return x >= 0 && x <= g.w && y >= 0 && y <= g.h && !pocketNear(g, x, y);
+    if (x >= 0 && x <= g.w && y >= 0 && y <= g.h) return true;
+    if (x < -g.rail || x > g.w + g.rail || y < -g.rail || y > g.h + g.rail) return false;
+    return contains(g.bed, x, y);
   }
 
   function canPlace(g, balls, x, y, ignored) {
@@ -337,25 +406,36 @@
   }
 
   function hitPocket(g, b, shot) {
-    if (b.pocket < 0 && (b.z > g.r + 6 || isCloth(g, b.x, b.y))) return;
-    const pocket = g.pockets[b.pocket] ?? pocketNear(g, b.x, b.y, g.r * .65);
+    if (b.z >= g.cushionTop + g.r || (b.pocket < 0 && isCloth(g, b.x, b.y))) return;
+    const pocket = g.pockets[b.pocket] ?? g.pockets.find(p => {
+      const x = b.x - p.mouthX;
+      const y = b.y - p.mouthY;
+      const depth = -x * p.inwardX - y * p.inwardY;
+      const across = -x * p.inwardY + y * p.inwardX;
+      return depth >= p.shelf && depth <= p.rearDepth + g.r && Math.abs(across) <= p.rearHalf + g.r * .45
+        && p.drop.every(s => (b.x - s.x) * s.nx + (b.y - s.y) * s.ny >= 0);
+    });
     if (!pocket) return;
-    if (b.z < g.r * .60) b.pocket = pocket.index;
-    const x = b.x - pocket.x;
-    const y = b.y - pocket.y;
-    const rear = x * pocket.inwardX + y * pocket.inwardY < 0;
-    const distance = Math.hypot(x, y);
-    const limit = pocket.radius - g.r * (b.pocket >= 0 ? .85 : .55);
-    if (distance > limit && (rear || b.pocket >= 0)) {
-      const nx = x / distance;
-      const ny = y / distance;
-      b.x = pocket.x + limit * nx;
-      b.y = pocket.y + limit * ny;
-      // The back of an open pocket slopes down into the drop, damping a hard shot.
-      const nz = b.pocket < 0 ? .55 : 0;
-      const horizontal = Math.sqrt(1 - nz * nz);
-      if (impact(g, b, null, nx * horizontal, ny * horizontal, nz, .18, .22) && shot.first !== null) shot.railAfterContact = true;
+    let wall;
+    let clearance = Infinity;
+    for (const s of pocket.walls) {
+      const distance = (b.x - s.x) * s.nx + (b.y - s.y) * s.ny;
+      if (distance < clearance) {
+        clearance = distance;
+        wall = s;
+      }
     }
+    if (b.pocket < 0 && clearance < -g.r * .45) return;
+    if (b.z < g.r * .60) b.pocket = pocket.index;
+    const aboveRim = Math.max(0, b.z - g.cushionTop);
+    const reach = Math.sqrt(g.r * g.r - aboveRim * aboveRim) * (b.pocket >= 0 ? .83 : .53);
+    if (clearance >= reach) return;
+    b.x += (reach - clearance) * wall.nx;
+    b.y += (reach - clearance) * wall.ny;
+    // The liner angles downward into the pocket and damps hard shots.
+    const nz = b.pocket < 0 ? .55 : 0;
+    const horizontal = Math.sqrt(1 - nz * nz);
+    if (impact(g, b, null, -wall.nx * horizontal, -wall.ny * horizontal, nz, .18, .22) && shot.first !== null) shot.railAfterContact = true;
   }
 
   function step(g, balls, shot) {
@@ -412,7 +492,18 @@
       const along = ((t * dx - x) * s.dx + (t * dy - y) * s.dy) / s.length;
       if (along >= 0 && along <= s.length) distance = t;
     }
-    for (const p of g.pockets) distance = Math.min(distance, circleEntry(p.x - origin.x, p.y - origin.y, dx, dy, p.radius));
+    for (const p of g.pockets) {
+      for (const s of p.drop) {
+        const across = dx * s.nx + dy * s.ny;
+        if (across <= 1e-9) continue;
+        const x = s.x - origin.x;
+        const y = s.y - origin.y;
+        const t = (x * s.nx + y * s.ny) / across;
+        if (t < 0 || t >= distance) continue;
+        const along = ((t * dx - x) * s.dx + (t * dy - y) * s.dy) / s.length;
+        if (along >= 0 && along <= s.length) distance = t;
+      }
+    }
     let target;
     for (const b of balls) {
       if (b.id === 0 || b.id === origin.id || b.sunk) continue;

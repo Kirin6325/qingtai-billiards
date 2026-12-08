@@ -140,7 +140,8 @@
     for (const id of ['aim-left', 'aim-right', 'spin', 'center-hit', 'power', 'shoot']) $(id).disabled = !sideControls;
     wheel.setAttribute('aria-disabled', String(!sideControls));
     $('match-mode').textContent = modeNames[mode];
-    $('spec').textContent = `${geometry.w} × ${geometry.h} mm · 球径 ${geometry.r * 2} mm`;
+    const [corner, middle] = geometry.pockets;
+    $('spec').textContent = `${geometry.w} × ${geometry.h} mm · 球径 ${geometry.r * 2} mm · 角袋 ${corner.width} / 中袋 ${middle.width} mm`;
     const practice = session === 'practice';
     const moving = Boolean(shot || remoteMoving);
     const title = rules.winner !== null ? `玩家 ${rules.winner + 1} 获胜` : practice ? '自由练习' : `玩家 ${rules.turn + 1} 击球`;
