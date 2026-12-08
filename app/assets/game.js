@@ -530,9 +530,9 @@
     if (!canAim() || aimGesture.revision !== revision) return;
     const x = event.clientX - aimGesture.x;
     const y = event.clientY - aimGesture.y;
-    if (!aimGesture.axis && Math.hypot(x, y) >= dragThreshold) aimGesture.axis = Math.abs(x) >= Math.abs(y) ? 'x' : 'y';
-    if (!aimGesture.axis) return;
-    const distance = aimGesture.axis === 'x' ? x : y;
+    if (!aimGesture.dragged && Math.hypot(x, y) < dragThreshold) return;
+    aimGesture.dragged = true;
+    const distance = x * aimGesture.tangentX + y * aimGesture.tangentY;
     setAngle(aimGesture.angle + distance * dragSensitivity);
   }
 
@@ -547,7 +547,12 @@
       return true;
     }
     if (!canAim() || !onEmptyCloth(point)) return false;
-    aimGesture = {x: event.clientX, y: event.clientY, angle: localAngle, revision, axis: null};
+    // Keep the tangent from the initial touch so a drag can cross the cue ball without reversing.
+    const rx = point.x - cue.x;
+    const ry = point.y - cue.y;
+    const radius = Math.hypot(rx, ry);
+    aimGesture = {x: event.clientX, y: event.clientY, angle: localAngle, revision, dragged: false,
+      tangentX: -ry / radius, tangentY: rx / radius};
     return true;
   }, event => {
     if (placementDrag) moveCue(event);
@@ -566,7 +571,7 @@
       if (released && canAim() && aimGesture.revision === revision) {
         moveAim(event);
         const point = view.point(event, geometry);
-        if (!aimGesture.axis && onEmptyCloth(point)) setAngle(Math.atan2(point.y - balls[0].y, point.x - balls[0].x));
+        if (!aimGesture.dragged && onEmptyCloth(point)) setAngle(Math.atan2(point.y - balls[0].y, point.x - balls[0].x));
       }
       aimGesture = null;
     }
