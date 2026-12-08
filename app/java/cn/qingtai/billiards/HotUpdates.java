@@ -20,6 +20,7 @@ final class HotUpdates {
     private final String apkVersion;
     private final SharedPreferences settings;
     private final String attemptedKey;
+    private final String acknowledgedKey;
     private final AtomicFile savedPack;
     private final PublicKey key;
     private final ReleaseUpdates releases = new ReleaseUpdates();
@@ -37,6 +38,7 @@ final class HotUpdates {
         this.apkVersion = apkVersion;
         settings = activity.getSharedPreferences("game_updates", 0);
         attemptedKey = "attempted_" + apkCode;
+        acknowledgedKey = "read_notes_" + apkCode;
         savedPack = new AtomicFile(new File(activity.getFilesDir(), "qingtai-game.qtp"));
         PublicKey trusted = null;
         try (InputStream input = activity.getAssets().open("hot-update-public.der")) {
@@ -55,6 +57,13 @@ final class HotUpdates {
     }
 
     HotBundle active() { return trial != null ? trial : good; }
+    HotBundle unread() {
+        return good != null && !good.version.equals(settings.getString(acknowledgedKey, "")) ? good : null;
+    }
+
+    void acknowledge(String version) {
+        if (good != null && good.version.equals(version)) settings.edit().putString(acknowledgedKey, version).commit();
+    }
     boolean hasPending() { return pending != null && trial == null; }
     boolean testing() { return trial != null; }
 

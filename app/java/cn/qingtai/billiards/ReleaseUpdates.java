@@ -132,9 +132,7 @@ final class ReleaseUpdates {
         }
         notes = notes.replaceAll("(?m)^[ \\t]*\\*\\*完整的更新日志\\*\\*.*$", "")
             .replaceAll("(?m)^[ \\t]*[-*][ \\t]+", "• ").replace("**", "").replace("`", "").trim();
-        notes = NOTES_HEADING.matcher(notes).replaceAll("");
-        int length = notes.codePointCount(0, notes.length());
-        return length <= 2400 ? notes : notes.substring(0, notes.offsetByCodePoints(0, 2400)).trim() + "…";
+        return NOTES_HEADING.matcher(notes).replaceAll("");
     }
 
     private static int compareVersions(String left, String right) throws IOException {

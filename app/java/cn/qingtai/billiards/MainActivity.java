@@ -18,6 +18,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -42,6 +43,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
@@ -54,6 +56,7 @@ public final class MainActivity extends Activity {
     private volatile LocalGame localGame;
     private int pageNumber;
     private boolean preparingHotUpdate;
+    private boolean updateWindowOpen;
     private final ExecutorService scans = Executors.newSingleThreadExecutor();
     private final AtomicBoolean scanning = new AtomicBoolean();
     private final SecureRandom random = new SecureRandom();
@@ -124,7 +127,7 @@ public final class MainActivity extends Activity {
                         returnToRooms = false;
                         view.evaluateJavascript("window.cueOpenLanJoin && window.cueOpenLanJoin()", null);
                     }
-                    updater.refreshBadge();
+                    updater.refresh();
                     view.evaluateJavascript("window.cueReportUpdateHome && window.cueReportUpdateHome();"
                         + "window.cueReportContentReady && window.cueReportContentReady()", null);
                 }
@@ -215,6 +218,7 @@ public final class MainActivity extends Activity {
         returnToRooms = guestHost != null;
         guestHost = null;
         updateHome = false;
+        updateWindowOpen = false;
         LocalGame game = new LocalGame(hotUpdates.active(), hotUpdates.testing());
         localGame = game;
         // All requests outside the current local game or selected LAN host are intercepted.
@@ -249,7 +253,7 @@ public final class MainActivity extends Activity {
     }
 
     void maybeApplyHotUpdate() {
-        if (preparingHotUpdate || !hotUpdates.hasPending() || !canShowUpdatePrompt() || room != null) return;
+        if (preparingHotUpdate || !hotUpdates.hasPending() || hotUpdates.unread() != null || !canShowUpdatePrompt() || room != null) return;
         preparingHotUpdate = true;
         LocalGame current = localGame;
         web.evaluateJavascript("Boolean(window.cueLockHomeForUpdate && window.cueLockHomeForUpdate())", locked -> {
@@ -258,6 +262,21 @@ public final class MainActivity extends Activity {
             if (canShowUpdatePrompt() && room == null && hotUpdates.beginTrial()) loadLocal();
             else unlockHome();
         });
+    }
+
+    void maybeShowUpdates() {
+        if (!canShowUpdatePrompt()) return;
+        HotBundle unread = hotUpdates.unread();
+        if (unread != null) {
+            web.evaluateJavascript("window.cueShowHotUpdate && window.cueShowHotUpdate(" + JSONObject.quote(unread.version)
+                + "," + JSONObject.quote(unread.notes) + ")", null);
+        } else if (hotUpdates.hasPending()) {
+            maybeApplyHotUpdate();
+        } else updater.maybeShowPrompt();
+    }
+
+    void showApkPrompt(String version, ValueCallback<String> shown) {
+        web.evaluateJavascript("Boolean(window.cueShowApkUpdate && window.cueShowApkUpdate(" + JSONObject.quote(version) + "))", shown);
     }
 
     private void unlockHome() {
@@ -273,11 +292,6 @@ public final class MainActivity extends Activity {
     String gameVersion() {
         HotBundle pack = hotUpdates.active();
         return pack == null ? updater.installedVersion() : pack.version;
-    }
-
-    String gameUpdateNotes() {
-        HotBundle pack = hotUpdates.active();
-        return pack == null ? "" : pack.notes;
     }
 
     void checkGameUpdates() { hotUpdates.check(true); }
@@ -300,8 +314,7 @@ public final class MainActivity extends Activity {
         super.onWindowFocusChanged(focused);
         if (focused) {
             hideSystemBars();
-            if (updater != null) updater.maybeShowPrompt();
-            if (hotUpdates != null) maybeApplyHotUpdate();
+            if (hotUpdates != null && web != null) maybeShowUpdates();
         }
     }
 
@@ -311,6 +324,7 @@ public final class MainActivity extends Activity {
         hideSystemBars();
         updater.onForeground();
         hotUpdates.check(false);
+        maybeShowUpdates();
     }
 
     @Override protected void onPause() {
@@ -321,8 +335,10 @@ public final class MainActivity extends Activity {
     boolean isUpdateForeground() { return foreground && guestHost == null && !isFinishing() && !isDestroyed(); }
 
     boolean canShowUpdatePrompt() {
-        return isUpdateForeground() && updateHome && hasWindowFocus() && viewingLocalPage() && !hotUpdates.testing();
+        return isUpdateForeground() && updateHome && hasWindowFocus() && viewingLocalPage() && !updateWindowOpen && !hotUpdates.testing();
     }
+
+    boolean isUpdateWindowOpen() { return updateWindowOpen && updateHome && viewingLocalPage(); }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -361,10 +377,16 @@ public final class MainActivity extends Activity {
         }
     }
 
-    void showUpdateBadge(String available, boolean ready) {
-        if (viewingLocalPage() && !isFinishing() && !isDestroyed()) {
-            web.evaluateJavascript("window.cueUpdateBadge && window.cueUpdateBadge(" + JSONObject.quote(gameVersion()) + ","
-                + JSONObject.quote(available) + "," + ready + ")", null);
+    void showUpdateState(String available, String notes, String status, boolean busy, boolean ready, boolean auto) {
+        if (!viewingLocalPage() || isFinishing() || isDestroyed()) return;
+        try {
+            HotBundle pack = hotUpdates.active();
+            JSONObject state = new JSONObject().put("game", gameVersion()).put("apk", updater.installedVersion())
+                .put("available", available).put("apkNotes", notes).put("gameNotes", pack == null ? "" : pack.notes)
+                .put("status", status).put("busy", busy).put("ready", ready).put("auto", auto);
+            web.evaluateJavascript("window.cueUpdateState && window.cueUpdateState(" + state + ")", null);
+        } catch (JSONException impossible) {
+            throw new AssertionError(impossible);
         }
     }
 
@@ -424,32 +446,38 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (!viewingLocalPage() || isDestroyed()) return;
                 updateHome = atHome;
-                if (atHome) {
-                    updater.maybeShowPrompt();
-                    maybeApplyHotUpdate();
-                }
+                if (atHome) maybeShowUpdates();
             });
         }
 
         @JavascriptInterface public void contentReady(String url) {
             runOnUiThread(() -> {
                 if (isDestroyed() || !viewingLocalPage() || !localGame.page.equals(url) || !hotUpdates.testing()) return;
-                HotBundle installed = hotUpdates.active();
                 if (!hotUpdates.finishTrial()) {
                     rollbackHotUpdate();
                     return;
                 }
                 unlockHome();
-                updater.refreshBadge();
-                String notes = installed.notes.split("\n", 2)[0];
-                Toast.makeText(MainActivity.this, "已自动更新游戏 v" + installed.version + (notes.isEmpty() ? "" : " · " + notes),
-                    Toast.LENGTH_LONG).show();
+                updater.refresh();
+                maybeShowUpdates();
             });
         }
 
-        @JavascriptInterface public void openUpdates() {
+        @JavascriptInterface public void updateWindow(boolean open, String acknowledgedVersion) {
             runOnUiThread(() -> {
-                if (viewingLocalPage() && !isFinishing() && !isDestroyed() && !hotUpdates.testing()) updater.show();
+                if (!viewingLocalPage() || isFinishing() || isDestroyed() || hotUpdates.testing()) return;
+                updateWindowOpen = open;
+                if (open) updater.refresh();
+                else {
+                    hotUpdates.acknowledge(acknowledgedVersion);
+                    maybeShowUpdates();
+                }
+            });
+        }
+
+        @JavascriptInterface public void updateCommand(String command) {
+            runOnUiThread(() -> {
+                if (isUpdateForeground() && isUpdateWindowOpen()) updater.command(command);
             });
         }
 

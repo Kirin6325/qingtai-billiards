@@ -110,6 +110,30 @@
       <button id="shoot" type="button" class="primary">出杆</button>
     </aside>
   </main>
+  <dialog id="updates" class="update-dialog" aria-labelledby="updates-title">
+    <div class="update-sheet">
+      <header class="update-heading">
+        <h2 id="updates-title">软件更新</h2>
+        <p id="updates-version" class="update-version"></p>
+      </header>
+      <div id="updates-scroll" class="update-scroll" tabindex="0" aria-label="更新说明与设置">
+        <p id="updates-status" class="update-status" role="status" hidden></p>
+        <section id="updates-log" class="update-log" hidden>
+          <h3 id="updates-log-title">更新日志</h3>
+          <div id="updates-notes" class="update-notes"></div>
+        </section>
+        <div id="updates-settings" class="update-settings" hidden>
+          <label class="update-option"><input id="updates-auto" type="checkbox">自动下载新版 APK</label>
+          <div class="update-sources"><button id="updates-gitee" type="button">Gitee 发布页</button><button id="updates-github" type="button">GitHub 发布页</button></div>
+        </div>
+      </div>
+      <footer class="update-actions">
+        <button id="updates-check" type="button">检查更新</button>
+        <button id="updates-install" class="primary" type="button" hidden>下载并安装</button>
+        <button id="updates-close" type="button" autofocus>关闭</button>
+      </footer>
+    </div>
+  </dialog>
   <dialog id="room" aria-labelledby="room-title">
     <form method="dialog" class="room-title"><h2 id="room-title">暂停菜单</h2><button aria-label="关闭" value="close">×</button></form>
     <p id="spec" class="table-spec"></p>

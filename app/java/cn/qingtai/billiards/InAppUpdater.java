@@ -1,6 +1,5 @@
 package cn.qingtai.billiards;
 
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -10,12 +9,6 @@ import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
-import android.view.View;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.Switch;
-import android.widget.TextView;
 import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
@@ -44,13 +37,7 @@ final class InAppUpdater {
     private boolean ready;
     private boolean closed;
     private String status = "优先从 Gitee 检查更新，失败时会尝试 GitHub。";
-    private AlertDialog dialog;
-    private AlertDialog updatePrompt;
-    private TextView statusView;
-    private TextView notesView;
-    private TextView promptStatus;
-    private Button checkButton;
-    private Button installButton;
+    private boolean openingPrompt;
 
     InAppUpdater(MainActivity activity) {
         this.activity = activity;
@@ -72,86 +59,39 @@ final class InAppUpdater {
         long lastCheck = settings.getLong(LAST_CHECK, 0);
         boolean pending = candidate == null && !settings.getString(PENDING_PROMPT, "").isEmpty();
         if (pending || now < lastCheck || now - lastCheck >= AUTO_INTERVAL) check(true);
-        maybeShowPrompt();
     }
 
-    void show() {
-        if (closed || dialog != null || updatePrompt != null) return;
-        ScrollView scroll = new ScrollView(activity);
-        LinearLayout body = new LinearLayout(activity);
-        body.setOrientation(LinearLayout.VERTICAL);
-        int inset = Math.round(22 * activity.getResources().getDisplayMetrics().density);
-        body.setPadding(inset, inset / 2, inset, 0);
-        scroll.addView(body);
+    void command(String command) {
+        if (closed || !activity.isUpdateWindowOpen()) return;
+        switch (command) {
+            case "check": activity.checkGameUpdates(); check(false); break;
+            case "install": requestInstall(); break;
+            case "auto-on": setAutoDownload(true); break;
+            case "auto-off": setAutoDownload(false); break;
+            case "gitee": openReleasePage(ReleaseUpdates.Source.GITEE); break;
+            case "github": openReleasePage(ReleaseUpdates.Source.GITHUB); break;
+            default: break;
+        }
+    }
 
-        TextView version = new TextView(activity);
-        String gameVersion = activity.gameVersion();
-        version.setText(gameVersion.equals(installedVersion()) ? "当前版本  v" + gameVersion
-            : "游戏 v" + gameVersion + " · APK v" + installedVersion());
-        body.addView(version);
-        statusView = new TextView(activity);
-        statusView.setPadding(0, inset / 3, 0, inset / 3);
-        statusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        body.addView(statusView);
-        notesView = new TextView(activity);
-        notesView.setPadding(0, 0, 0, inset / 2);
-        body.addView(notesView);
-        Switch autoDownload = new Switch(activity);
-        autoDownload.setText("自动下载新版 APK");
-        autoDownload.setChecked(settings.getBoolean(AUTO_DOWNLOAD, false));
-        autoDownload.setOnCheckedChangeListener((view, enabled) -> {
-            settings.edit().putBoolean(AUTO_DOWNLOAD, enabled).apply();
-            if (enabled && candidate != null && !ready && !busy) download(false);
-        });
-        body.addView(autoDownload);
-        checkButton = button(body, "检查更新", view -> {
-            activity.checkGameUpdates();
-            check(false);
-        });
-        installButton = button(body, "下载并安装", view -> requestInstall());
-        button(body, "在浏览器打开 Gitee 发布页", view -> openReleasePage(ReleaseUpdates.Source.GITEE));
-        button(body, "在浏览器打开 GitHub 发布页", view -> openReleasePage(ReleaseUpdates.Source.GITHUB));
-        dialog = new AlertDialog.Builder(activity).setTitle("软件更新").setView(scroll)
-            .setNegativeButton("关闭", null).create();
-        dialog.setOnDismissListener(ignored -> {
-            dialog = null;
-            statusView = null;
-            notesView = null;
-            checkButton = null;
-            installButton = null;
-        });
+    private void setAutoDownload(boolean enabled) {
+        settings.edit().putBoolean(AUTO_DOWNLOAD, enabled).apply();
         refresh();
-        dialog.show();
+        if (enabled && candidate != null && !ready && !busy) download(false);
     }
 
     void maybeShowPrompt() {
-        if (candidate == null || busy || closed || dialog != null || updatePrompt != null || !activity.canShowUpdatePrompt()
+        if (candidate == null || busy || closed || openingPrompt || !activity.canShowUpdatePrompt()
             || !candidate.version.equals(settings.getString(PENDING_PROMPT, ""))
             || candidate.version.equals(settings.getString(SHOWN_PROMPT, ""))) return;
-
-        int inset = Math.round(22 * activity.getResources().getDisplayMetrics().density);
-        LinearLayout body = new LinearLayout(activity);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(inset, inset / 2, inset, 0);
-        TextView changes = new TextView(activity);
-        changes.setText(notesText());
-        body.addView(changes);
-        promptStatus = new TextView(activity);
-        promptStatus.setPadding(0, inset / 2, 0, 0);
-        promptStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        body.addView(promptStatus);
-        ScrollView scroll = new ScrollView(activity);
-        scroll.addView(body);
-        updatePrompt = new AlertDialog.Builder(activity).setTitle("发现新版 v" + candidate.version).setView(scroll)
-            .setNegativeButton("稍后", null).setPositiveButton("更新", null).create();
-        updatePrompt.setOnDismissListener(ignored -> {
-            updatePrompt = null;
-            promptStatus = null;
+        String version = candidate.version;
+        openingPrompt = true;
+        activity.showApkPrompt(version, shown -> {
+            openingPrompt = false;
+            if (!closed && "true".equals(shown) && version.equals(settings.getString(PENDING_PROMPT, ""))) {
+                settings.edit().putString(SHOWN_PROMPT, version).remove(PENDING_PROMPT).apply();
+            }
         });
-        updatePrompt.show();
-        updatePrompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> requestInstall());
-        settings.edit().putString(SHOWN_PROMPT, candidate.version).remove(PENDING_PROMPT).apply();
-        refresh();
     }
 
     private String notesText() {
@@ -159,16 +99,9 @@ final class InAppUpdater {
     }
 
     private void requestInstall() {
+        if (busy || candidate == null) return;
         if (ready && cached.isFile()) startInstaller();
         else download(true);
-    }
-
-    private Button button(LinearLayout body, String text, View.OnClickListener action) {
-        Button button = new Button(activity);
-        button.setText(text);
-        button.setOnClickListener(action);
-        body.addView(button);
-        return button;
     }
 
     private void check(boolean automatic) {
@@ -192,7 +125,7 @@ final class InAppUpdater {
                         settings.edit().putString(PENDING_PROMPT, latest.version).apply();
                     }
                     refresh();
-                    maybeShowPrompt();
+                    activity.maybeShowUpdates();
                     if (latest != null && !ready && settings.getBoolean(AUTO_DOWNLOAD, false)) download(false);
                 });
             } catch (IOException | RuntimeException failure) {
@@ -225,10 +158,9 @@ final class InAppUpdater {
                     ready = true;
                     status = "v" + release.version + " 已下载并通过校验" + source + "。";
                     refresh();
-                    if (installWhenReady && activity.isUpdateForeground()
-                        && (dialog != null && dialog.isShowing() || updatePrompt != null && updatePrompt.isShowing())) {
+                    if (installWhenReady && activity.isUpdateForeground() && activity.isUpdateWindowOpen()) {
                         startInstaller();
-                    } else maybeShowPrompt();
+                    } else activity.maybeShowUpdates();
                 });
             } catch (IOException | RuntimeException failure) {
                 fail(failure, "下载未完成，请联网后重试。");
@@ -304,7 +236,7 @@ final class InAppUpdater {
         complete(() -> {
             status = failure instanceof ReleaseUpdates.UpdateFailure ? failure.getMessage() : fallback;
             refresh();
-            maybeShowPrompt();
+            activity.maybeShowUpdates();
         });
     }
 
@@ -316,32 +248,13 @@ final class InAppUpdater {
         });
     }
 
-    void refreshBadge() {
-        activity.showUpdateBadge(candidate == null ? "" : candidate.version, ready && cached.isFile());
-    }
-
-    private void refresh() {
-        if (dialog != null) {
-            statusView.setText(status);
-            String notes = candidate == null ? activity.gameUpdateNotes() : notesText();
-            notesView.setVisibility(notes.isEmpty() ? View.GONE : View.VISIBLE);
-            notesView.setText(notes);
-            checkButton.setEnabled(!busy);
-            installButton.setVisibility(candidate == null ? View.GONE : View.VISIBLE);
-            installButton.setEnabled(!busy);
-            installButton.setText(ready && cached.isFile() ? "安装更新" : "下载并安装");
-        }
-        if (updatePrompt != null && updatePrompt.isShowing()) {
-            promptStatus.setText(status);
-            updatePrompt.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!busy);
-        }
-        refreshBadge();
+    void refresh() {
+        activity.showUpdateState(candidate == null ? "" : candidate.version,
+            candidate == null ? "" : notesText(), status, busy, ready && cached.isFile(), settings.getBoolean(AUTO_DOWNLOAD, false));
     }
 
     void close() {
         closed = true;
         worker.shutdownNow();
-        if (dialog != null) dialog.dismiss();
-        if (updatePrompt != null) updatePrompt.dismiss();
     }
 }

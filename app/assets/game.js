@@ -9,6 +9,7 @@
   const wheel = $('wheel');
   const spin = $('spin');
   const room = $('room');
+  const updateDialog = $('updates');
   const native = window.CueAndroid;
   const browserGuest = /^https?:$/.test(location.protocol) && location.pathname === '/play';
   const apkGuest = browserGuest && navigator.userAgent.includes('QingtaiApk/');
@@ -69,6 +70,10 @@
   let foundRooms = [];
   let roomListKey = '';
   let selectedRoom = '';
+  let updateMode = '';
+  let hotNotice = null;
+  let readHotVersion = '';
+  let updateInfo = {game: '', apk: '', available: '', apkNotes: '', gameNotes: '', status: '', busy: false, ready: false, auto: false};
 
   function networkSession() { return session === 'host' || session === 'guest'; }
 
@@ -704,20 +709,85 @@
     $('entry').style.pointerEvents = locked ? 'none' : '';
   }
 
+  function renderUpdates() {
+    const settings = updateMode === 'settings';
+    const hot = updateMode === 'hot';
+    const notes = hot ? hotNotice.notes : updateInfo.available ? updateInfo.apkNotes : updateInfo.gameNotes;
+    $('updates-title').textContent = hot ? '游戏已更新' : settings ? '软件更新' : `发现新版 v${updateInfo.available}`;
+    $('updates-version').textContent = hot ? `游戏 v${hotNotice.version}` : updateInfo.game === updateInfo.apk
+      ? `当前版本 v${updateInfo.game}` : `游戏 v${updateInfo.game} · APK v${updateInfo.apk}`;
+    $('updates-status').hidden = hot || !updateInfo.status;
+    $('updates-status').textContent = hot ? '' : updateInfo.status;
+    $('updates-log').hidden = !notes;
+    $('updates-log-title').textContent = settings && updateInfo.available ? `v${updateInfo.available} 更新日志` : '更新日志';
+    $('updates-notes').textContent = notes;
+    $('updates-settings').hidden = !settings;
+    $('updates-auto').checked = updateInfo.auto;
+    $('updates-check').hidden = !settings;
+    $('updates-check').disabled = updateInfo.busy;
+    $('updates-install').hidden = hot || !updateInfo.available;
+    $('updates-install').disabled = updateInfo.busy;
+    $('updates-install').textContent = updateInfo.ready ? '安装更新' : settings ? '下载并安装' : '更新';
+    $('updates-close').textContent = updateMode === 'apk' ? '稍后' : '关闭';
+    $('updates-close').classList.toggle('primary', hot);
+  }
+
+  function showUpdates(mode) {
+    if (screen !== 'home' || room.open || updateDialog.open || $('entry').inert || !native?.updateWindow) return false;
+    updateMode = mode;
+    renderUpdates();
+    updateDialog.showModal();
+    $('updates-scroll').scrollTop = 0;
+    native.updateWindow(true, '');
+    return true;
+  }
+
+  function closeUpdates(explicit = false) {
+    if (updateMode === 'hot') {
+      if (!explicit) return;
+      readHotVersion = hotNotice.version;
+    }
+    updateDialog.close();
+  }
+
   $('room-open').onclick = openMenu;
-  $('update-open').onclick = () => native?.openUpdates();
+  $('update-open').onclick = () => showUpdates('settings');
+  $('updates-close').onclick = () => closeUpdates(true);
+  $('updates-check').onclick = () => native.updateCommand('check');
+  $('updates-install').onclick = () => native.updateCommand('install');
+  $('updates-auto').onchange = event => native.updateCommand(event.target.checked ? 'auto-on' : 'auto-off');
+  $('updates-gitee').onclick = () => native.updateCommand('gitee');
+  $('updates-github').onclick = () => native.updateCommand('github');
+  updateDialog.addEventListener('cancel', event => { if (updateMode === 'hot') event.preventDefault(); });
+  updateDialog.addEventListener('close', () => {
+    updateMode = '';
+    hotNotice = null;
+    const acknowledged = readHotVersion;
+    readHotVersion = '';
+    native?.updateWindow?.(false, acknowledged);
+  });
   window.cueReportUpdateHome = () => native?.setUpdateHome?.(screen === 'home');
   window.cueLockHomeForUpdate = () => {
-    if (screen !== 'home' || room.open) return false;
+    if (screen !== 'home' || room.open || updateDialog.open) return false;
     lockHome(true);
     return true;
   };
   window.cueUnlockHomeForUpdate = () => lockHome(false);
-  window.cueUpdateBadge = (installed, available, ready) => {
+  window.cueUpdateState = state => {
+    updateInfo = state;
     const button = $('update-open');
-    button.hidden = typeof native?.openUpdates !== 'function';
-    button.textContent = available ? `${ready ? '安装' : '更新'} v${available}` : `软件更新 · v${installed}`;
-    button.classList.toggle('available', Boolean(available));
+    button.hidden = typeof native?.updateWindow !== 'function';
+    button.textContent = state.available ? `${state.ready ? '安装' : '更新'} v${state.available}` : `软件更新 · v${state.game}`;
+    button.classList.toggle('available', Boolean(state.available));
+    if (updateDialog.open && updateMode !== 'hot') renderUpdates();
+  };
+  window.cueShowApkUpdate = version => updateInfo.available === version && showUpdates('apk');
+  window.cueShowHotUpdate = (version, notes) => {
+    if (updateDialog.open) return false;
+    hotNotice = {version, notes};
+    if (showUpdates('hot')) return true;
+    hotNotice = null;
+    return false;
   };
   $('continue').onclick = () => room.close();
   room.addEventListener('close', () => {
@@ -726,7 +796,8 @@
   });
 
   window.cueBack = () => {
-    if (room.open) room.close();
+    if (updateDialog.open) closeUpdates();
+    else if (room.open) room.close();
     else if (screen === 'game') openMenu();
     else if (screen === 'choose-table') { if (!networkBusy) showScreen($('table-back').dataset.back); }
     else if (screen === 'lan-choice') showScreen('home');

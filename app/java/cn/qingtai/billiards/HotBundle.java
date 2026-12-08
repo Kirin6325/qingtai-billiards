@@ -54,7 +54,6 @@ final class HotBundle {
             throw new IOException("Game update does not match the APK");
         }
         String notes = new String(files.remove("notes.txt"), StandardCharsets.UTF_8).trim();
-        if (notes.length() > 2400) throw new IOException("Oversized game update notes");
         return new HotBundle(version[2], notes, archive, files);
     }
 

@@ -531,6 +531,89 @@ dialog {
 dialog::backdrop {
   background: #060e0ac0;
 }
+.update-dialog {
+  width: min(500px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+  padding: 0;
+  overflow: hidden;
+  background: #1a291f;
+}
+.update-sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 26px - var(--safe-top) - var(--safe-bottom));
+}
+.update-heading {
+  padding: 13px 17px 10px;
+  background: linear-gradient(145deg, #2b4534, #203127 75%);
+  border-bottom: 1px solid var(--line);
+}
+.update-heading h2 {
+  margin: 0;
+  font-size: 18px;
+  color: #f6e6bb;
+}
+.update-version {
+  margin: 4px 0 0;
+  color: var(--soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.update-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 11px 17px;
+}
+.update-scroll:focus-visible {
+  outline: 1px solid var(--gold);
+  outline-offset: -2px;
+}
+.update-status {
+  margin: 0 0 9px;
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.update-log h3 {
+  margin: 0 0 6px;
+  color: var(--gold);
+  font-size: 13px;
+}
+.update-notes {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.55;
+  user-select: text;
+}
+.update-settings {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 13px;
+}
+.update-option {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 29px;
+}
+.update-option input { accent-color: var(--gold); }
+.update-sources, .update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.update-sources button {
+  min-height: 32px;
+  font-size: 12px;
+}
+.update-actions {
+  justify-content: flex-end;
+  padding: 9px 17px;
+  border-top: 1px solid var(--line);
+}
+.update-actions button { min-height: 34px; }
 .room-title {
   display: flex;
   align-items: center;

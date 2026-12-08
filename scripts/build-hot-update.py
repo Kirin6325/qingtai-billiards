@@ -72,8 +72,8 @@ def build(args):
             raise ValueError('Choose a new version above the currently published game pack.')
 
     notes = args.notes_file.read_text(encoding='utf-8-sig').strip()
-    if not notes or len(notes.encode('utf-16-le')) // 2 > 2400:
-        raise ValueError('Provide update notes between 1 and 2400 characters.')
+    if not notes:
+        raise ValueError('Provide update notes.')
     public_key = subprocess.check_output(['openssl', 'pkey', '-in', args.key, '-pubout', '-outform', 'DER'])
     if public_key != (ROOT / 'app/assets/hot-update-public.der').read_bytes():
         raise ValueError('The signing key does not match the public key in the APK.')
