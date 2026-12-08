@@ -4,6 +4,8 @@
   const STEP = 1 / 300;
   const MAX_SPIN = .78;
   const GRAVITY = 9810;
+  const BALL_RESTITUTION = .94;
+  const BALL_FRICTION = .045;
   const COLORS = {
     0: '#f4f1da', 1: '#e6ba37', 2: '#2859be', 3: '#c33a37', 4: '#7743a3',
     5: '#e78236', 6: '#27844f', 7: '#873b38', 8: '#1d2020',
@@ -233,12 +235,12 @@
     cue.wz = -speed * side * 2.5 / g.r;
   }
 
-  function rubCloth(g, b) {
+  function rubCloth(g, b, duration = STEP) {
     const sx = b.vx - g.r * b.wy;
     const sy = b.vy + g.r * b.wx;
     const slip = Math.hypot(sx, sy);
     if (slip > .2) {
-      const amount = Math.min(slip / 3.5, g.sliding * GRAVITY * STEP) / slip;
+      const amount = Math.min(slip / 3.5, g.sliding * GRAVITY * duration) / slip;
       const vx = -sx * amount;
       const vy = -sy * amount;
       b.vx += vx;
@@ -247,13 +249,13 @@
       b.wy -= vx * 2.5 / g.r;
     } else {
       const speed = Math.hypot(b.vx, b.vy);
-      const remain = speed > 0 ? Math.max(0, 1 - g.rolling * GRAVITY * STEP / speed) : 0;
+      const remain = speed > 0 ? Math.max(0, 1 - g.rolling * GRAVITY * duration / speed) : 0;
       b.vx *= remain;
       b.vy *= remain;
       b.wx = -b.vy / g.r;
       b.wy = b.vx / g.r;
     }
-    b.wz *= 1 - 1.25 * STEP;
+    b.wz *= (1 - 1.25 * STEP) ** (duration / STEP);
   }
 
   function move(g, b) {
@@ -348,7 +350,7 @@
     b.x += nx * overlap;
     b.y += ny * overlap;
     b.z += nz * overlap;
-    if (impact(g, a, b, nx, ny, nz, .94, .045) && shot.first === null) {
+    if (impact(g, a, b, nx, ny, nz, BALL_RESTITUTION, BALL_FRICTION) && shot.first === null) {
       if (a.id === 0) shot.first = b.id;
       else if (b.id === 0) shot.first = a.id;
     }
@@ -513,7 +515,24 @@
     return {x: origin.x + dx * distance, y: origin.y + dy * distance, distance, target};
   }
 
-  function ray(g, balls, angle, side) {
+  function cueExitPath(g, balls, hit, nx, ny, {angle, power, side, top}) {
+    const cue = ball(g, 0, hit.x, hit.y);
+    const target = ball(g, hit.target.id, hit.target.x, hit.target.y);
+    strike(g, cue, angle, power, side, top);
+    const speed = Math.hypot(cue.vx, cue.vy);
+    rubCloth(g, cue, hit.distance / speed);
+    impact(g, cue, target, nx, ny, 0, BALL_RESTITUTION, BALL_FRICTION);
+    // Estimate the first outgoing leg from the velocity once sliding gives way to rolling.
+    const vx = (5 * cue.vx + 2 * g.r * cue.wy) / 7;
+    const vy = (5 * cue.vy - 2 * g.r * cue.wx) / 7;
+    const exitSpeed = Math.hypot(vx, vy);
+    const length = 10 * g.r * Math.min(1, exitSpeed / speed);
+    if (length < 1) return null;
+    // The first target is moving away after impact and cannot act as a stationary blocker here.
+    return trace(g, balls.filter(b => b !== hit.target), cue, vx / exitSpeed, vy / exitSpeed, length);
+  }
+
+  function ray(g, balls, angle, side, top = 0, power = .45) {
     const direction = angle - side * .025;
     const dx = Math.cos(direction);
     const dy = Math.sin(direction);
@@ -528,9 +547,10 @@
     const alignment = clamp(dx * nx + dy * ny, 0, 1);
     const startOffset = g.r + 1;
     const lineLength = 2 * g.r * (1 + 4 * alignment);
-    hit.objectPath = trace(g, balls, hit.target, nx, ny, startOffset + lineLength);
+    hit.objectPath = trace(g, [], hit.target, nx, ny, startOffset + lineLength);
     hit.objectPath.startX = hit.target.x + nx * startOffset;
     hit.objectPath.startY = hit.target.y + ny * startOffset;
+    hit.cuePath = cueExitPath(g, balls, hit, nx, ny, {angle, power, side, top});
     return hit;
   }
 

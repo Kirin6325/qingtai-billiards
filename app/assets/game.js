@@ -123,15 +123,15 @@
   function canAim() { return controlsAllowed() && !balls[0].sunk && !placementDrag; }
   function placementArea() { return R.placementArea(rules, mode, session === 'practice'); }
 
-  function localAim() { return {angle: localAngle, side, power}; }
+  function localAim() { return {angle: localAngle, side, top, power}; }
 
   function sameAim(a, b) {
-    return a === b || Boolean(a && b && a.angle === b.angle && a.side === b.side && a.power === b.power);
+    return a === b || Boolean(a && b && a.angle === b.angle && a.side === b.side && (a.top ?? 0) === (b.top ?? 0) && a.power === b.power);
   }
 
   function validAim(aim) {
-    return aim && [aim.angle, aim.side, aim.power].every(Number.isFinite) && aim.angle >= 0 && aim.angle < fullCircle
-      && Math.abs(aim.side) <= P.MAX_SPIN + .00001 && aim.power >= .01 && aim.power <= 1;
+    return aim && [aim.angle, aim.side, aim.top ?? 0, aim.power].every(Number.isFinite) && aim.angle >= 0 && aim.angle < fullCircle
+      && Math.hypot(aim.side, aim.top ?? 0) <= P.MAX_SPIN + .00001 && aim.power >= .01 && aim.power <= 1;
   }
 
   function roomCanShowAim() {
@@ -359,7 +359,7 @@
     native.publish(JSON.stringify({v: 1, frame: ++lastFrame, revision, round, rematchInviter, roomEnding, mode, rules, moving: Boolean(shot),
       emergency, pauseVersion, clockRemaining: remainingTime(lastPublication), clockRunning: deadline !== null,
       pauseCooldown: Math.max(0, emergencyUntil - lastPublication),
-      aim: publishedAim ? {angle: publishedAim.angle, side: publishedAim.side, power: publishedAim.power} : null,
+      aim: publishedAim ? {angle: publishedAim.angle, side: publishedAim.side, top: publishedAim.top ?? 0, power: publishedAim.power} : null,
       balls: balls.map(b => [b.id, b.x, b.y, 0, b.sunk, b.z, b.pocket,
         b.orientation.map(value => Math.round(value * 10000) / 10000), Math.round(Math.hypot(b.wx, b.wy, b.wz))])}));
   }

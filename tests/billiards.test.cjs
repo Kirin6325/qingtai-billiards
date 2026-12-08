@@ -39,7 +39,7 @@ test('the target label follows each player’s assigned pool group and the snook
 });
 
 for (const mode of ['pool', 'snooker']) {
-  test(`${mode}: the visible object-ball guide ranges from one to five ball diameters before clipping`, () => {
+  test(`${mode}: the object-ball guide ignores intervening balls and stops at the rail or pocket`, () => {
     const g = P.tableGeometry(mode);
     const diameter = 2 * g.r;
     const target = P.ball(g, 1, g.w / 2, g.h / 2);
@@ -55,7 +55,43 @@ for (const mode of ['pool', 'snooker']) {
     }
     cue.y = target.y;
     const blocker = P.ball(g, 2, target.x + diameter * 1.75, target.y);
-    assert.ok(Math.abs(lengthFor([cue, target, blocker]) - (diameter * .75 - g.r - 1)) < 1e-8);
+    assert.ok(Math.abs(lengthFor([cue, target, blocker]) - diameter * 5) < 1e-8);
+
+    target.x = g.w - diameter * 3;
+    cue.x = target.x - diameter * 3;
+    const rail = P.ray(g, [cue, target], 0, 0).objectPath;
+    const railReach = Math.sqrt(g.r * g.r - (g.cushionHeight - g.r) ** 2);
+    assert.ok(Math.abs(rail.x - (g.w - railReach)) < 1e-8);
+
+    target.x = cue.x = g.w / 2;
+    target.y = diameter * 2;
+    cue.y = diameter * 5;
+    const pocket = P.ray(g, [cue, target], -Math.PI / 2, 0).objectPath;
+    const middle = g.pockets[1];
+    assert.ok(Math.abs(pocket.y - (middle.mouthY - middle.shelf)) < 1e-8);
+  });
+
+  test(`${mode}: the cue guide branches only after first ball contact and follows the cut or spin`, () => {
+    const g = P.tableGeometry(mode);
+    const diameter = 2 * g.r;
+    const target = P.ball(g, 1, g.w / 2, g.h / 2);
+    const cue = P.ball(g, 0, target.x - 250, target.y - diameter * .5);
+    const clean = P.ray(g, [cue, target], 0, 0);
+    assert.equal(clean.target, target);
+    assert.ok(clean.cuePath.x > clean.x && clean.cuePath.y < clean.y);
+    assert.equal(P.ray(g, [cue, target], -Math.PI / 2, 0).cuePath, undefined);
+
+    const blocker = P.ball(g, 2, clean.x + (clean.cuePath.x - clean.x) * .8, clean.y + (clean.cuePath.y - clean.y) * .8);
+    const blocked = P.ray(g, [cue, target, blocker], 0, 0);
+    assert.equal(blocked.target, target);
+    assert.ok(blocked.cuePath.distance < clean.cuePath.distance);
+
+    cue.x = target.x - diameter * 1.25;
+    cue.y = target.y;
+    const draw = P.ray(g, [cue, target], 0, 0, -.65, .9);
+    const follow = P.ray(g, [cue, target], 0, 0, .65, .9);
+    assert.ok(draw.cuePath.x < draw.x && follow.cuePath.x > follow.x);
+    assert.ok(Math.abs(draw.cuePath.y - draw.y) < 1e-8 && Math.abs(follow.cuePath.y - follow.y) < 1e-8);
   });
 
   test(`${mode}: measured jaw gaps and the pocket axes match the table dimensions`, () => {

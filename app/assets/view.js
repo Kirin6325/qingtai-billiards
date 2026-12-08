@@ -299,9 +299,9 @@
     return {draw, drawShadow};
   }
 
-  function drawAim(ctx, g, balls, {angle, power, side, isLegal}) {
+  function drawAim(ctx, g, balls, {angle, power, side, top, isLegal}) {
     const cue = balls[0];
-    const hit = ray(g, balls, angle, side);
+    const hit = ray(g, balls, angle, side, top, power);
     ctx.save();
     ctx.strokeStyle = '#fff4d1a1';
     ctx.lineWidth = 3.8;
@@ -313,6 +313,17 @@
     ctx.setLineDash([]);
     if (hit.target) {
       const legal = isLegal(hit.target.id);
+      const exit = hit.cuePath;
+      if (exit && exit.distance > 1) {
+        ctx.setLineDash([7, 6]);
+        ctx.strokeStyle = '#b8e9ff';
+        ctx.lineWidth = 4.2;
+        ctx.beginPath();
+        ctx.moveTo(hit.x, hit.y);
+        ctx.lineTo(exit.x, exit.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
       const path = hit.objectPath;
       if (path && path.distance > g.r + 2) {
         ctx.beginPath();
