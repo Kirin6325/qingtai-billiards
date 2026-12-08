@@ -30,6 +30,7 @@ final class RoomServer implements Closeable {
 
     private final ServerSocket listenerSocket;
     private final Listener listener;
+    private final String code;
     private final Thread acceptThread;
     private final ThreadPoolExecutor clients = new ThreadPoolExecutor(3, 3, 0, TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(12));
@@ -37,8 +38,9 @@ final class RoomServer implements Closeable {
     private String guest;
     private long lastSeen;
 
-    RoomServer(int port, Listener listener) throws IOException {
+    RoomServer(int port, String code, Listener listener) throws IOException {
         this.listener = listener;
+        this.code = code;
         listenerSocket = new ServerSocket();
         try {
             listenerSocket.setReuseAddress(true);
@@ -83,6 +85,7 @@ final class RoomServer implements Closeable {
 
             int length = 0;
             String key = "";
+            String joinCode = "";
             boolean endHeaders = false;
             for (int i = 0; i < 40; i++) {
                 String header = line(input);
@@ -92,6 +95,7 @@ final class RoomServer implements Closeable {
                 String name = header.substring(0, split).toLowerCase(Locale.ROOT);
                 String value = header.substring(split + 1).trim();
                 if (name.equals("x-room-key")) key = value;
+                if (name.equals("x-room-code")) joinCode = value;
                 if (name.equals("content-length")) length = Integer.parseInt(value);
             }
             if (!endHeaders || length < 0 || length > 2048) return;
@@ -103,9 +107,7 @@ final class RoomServer implements Closeable {
                 return;
             }
             if (path.equals("/room/join") && method.equals("POST")) {
-                String token = join(key);
-                if (token == null) reply(output, "409 Conflict", "text/plain", EMPTY);
-                else reply(output, "200 OK", "text/plain", utf8(token));
+                replyToJoin(output, key, joinCode);
                 return;
             }
             if (!authorize(key)) {
@@ -156,15 +158,27 @@ final class RoomServer implements Closeable {
         }
     }
 
-    private synchronized String join(String key) {
+    private synchronized void replyToJoin(OutputStream output, String key, String joinCode) throws IOException {
         expireGuest();
-        if (guest != null && !guest.equals(key)) return null;
+        if (!code.equals(joinCode) && (guest == null || !guest.equals(key))) {
+            reply(output, "403 Forbidden", "text/plain", EMPTY);
+            return;
+        }
+        if (guest != null && !guest.equals(key)) {
+            reply(output, "409 Conflict", "text/plain", EMPTY);
+            return;
+        }
         lastSeen = System.nanoTime();
         if (guest == null) {
             guest = UUID.randomUUID().toString();
             listener.event("connected", "");
         }
-        return guest;
+        reply(output, "200 OK", "text/plain", utf8(guest));
+    }
+
+    synchronized boolean hasFreeSeat() {
+        expireGuest();
+        return guest == null;
     }
 
     private synchronized boolean authorize(String key) {

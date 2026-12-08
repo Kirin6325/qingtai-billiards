@@ -15,8 +15,9 @@
     const w = pool ? 2540 : 3569;
     const h = pool ? 1270 : 1778;
     const r = pool ? 57.15 / 2 : 52.5 / 2;
-    const cornerWidth = pool ? 84 : 80;
-    const sideWidth = pool ? 87 : 85;
+    const cornerWidth = pool ? 108 : 98;
+    const sideWidth = pool ? 111 : 104;
+    const baulk = pool ? w * .75 : w - 737;
     const cornerRadius = pool ? 62 : 73;
     const sideRadius = pool ? 45 : 52;
     const cornerStart = cornerWidth / Math.SQRT2 + cornerRadius * (Math.sqrt(3) / 2 - .5);
@@ -47,7 +48,7 @@
       {x: w + 25, y: -25, side: false}, {x: -25, y: h + 25, side: false},
       {x: w / 2, y: h + 42, side: true}, {x: w + 25, y: h + 25, side: false}
     ];
-    return {mode, w, h, r, edges, segments, pockets, cornerWidth, sideWidth, rail: pool ? 110 : 120,
+    return {mode, w, h, r, baulk, edges, segments, pockets, cornerWidth, sideWidth, rail: pool ? 110 : 120,
       sliding: pool ? .19 : .18, rolling: pool ? .018 : .014, cushion: pool ? .79 : .81};
   }
 
@@ -56,7 +57,7 @@
   }
 
   function spots(g) {
-    const baulk = g.w - 737;
+    const {baulk} = g;
     return {
       yellow: [baulk, g.h / 2 - 292], green: [baulk, g.h / 2 + 292], brown: [baulk, g.h / 2],
       blue: [g.w / 2, g.h / 2], pink: [g.w / 4, g.h / 2], black: [324, g.h / 2]
@@ -65,7 +66,7 @@
 
   function rack(g) {
     const pool = g.mode === 'pool';
-    const balls = [ball(0, pool ? g.w * .735 : g.w - 637, g.h / 2 + (pool ? 0 : 215))];
+    const balls = [startingCue(g)];
     const order = [1, 10, 5, 12, 8, 3, 14, 7, 9, 6, 4, 2, 11, 15, 13];
     const distance = 2 * g.r + .25;
     const head = pool ? g.w / 4 : g.w / 4 - distance - .5;
@@ -82,13 +83,37 @@
     return balls;
   }
 
-  function canPlace(g, balls, x, y, cueOnly = false) {
+  function startingCue(g) {
+    return ball(0, g.baulk + 100, g.h / 2 + (g.mode === 'pool' ? 0 : 215));
+  }
+
+  function canPlace(g, balls, x, y, ignored) {
     if (x < g.r || x > g.w - g.r || y < g.r || y > g.h - g.r) return false;
-    if (cueOnly && g.mode === 'snooker') {
-      const baulk = g.w - 737;
-      if (x < baulk || Math.hypot(x - baulk, y - g.h / 2) > 292) return false;
+    return balls.every(other => other === ignored || other.sunk || Math.hypot(other.x - x, other.y - y) >= 2 * g.r + .1);
+  }
+
+  function canPlaceCue(g, balls, x, y, area) {
+    if (area === 'break' && x < g.baulk) return false;
+    if (area === 'd' && (x < g.baulk || Math.hypot(x - g.baulk, y - g.h / 2) > 292)) return false;
+    if (g.pockets.some(p => Math.hypot(x - p.x, y - p.y) < (p.side ? g.sideWidth : g.cornerWidth) * .69)) return false;
+    return canPlace(g, balls, x, y, balls[0]);
+  }
+
+  function restoreCue(g, balls, area) {
+    const start = startingCue(g);
+    if (canPlaceCue(g, balls, start.x, start.y, area)) {
+      Object.assign(balls[0], start);
+      return;
     }
-    return balls.every(other => other.sunk || Math.hypot(other.x - x, other.y - y) >= 2 * g.r + .1);
+    const left = area === 'table' ? g.r : g.baulk;
+    const right = area === 'd' ? g.baulk + 292 : g.w - g.r;
+    for (let x = left; x <= right; x += g.r) {
+      for (let y = g.r; y <= g.h - g.r; y += g.r) {
+        if (!canPlaceCue(g, balls, x, y, area)) continue;
+        Object.assign(balls[0], ball(0, x, y));
+        return;
+      }
+    }
   }
 
   function respot(g, balls, target, x, y) {
@@ -212,10 +237,10 @@
 
   function fallIntoPocket(g, b, shot) {
     if (b.x >= 0 && b.x <= g.w && b.y >= 0 && b.y <= g.h) return;
-    const middle = Math.abs(b.x - g.w / 2) <= g.sideWidth * .65 && (b.y < -32 || b.y > g.h + 32);
+    const middle = Math.abs(b.x - g.w / 2) <= g.sideWidth / 2 && (b.y < -12 || b.y > g.h + 12);
     const cornerX = Math.min(b.x, g.w - b.x);
     const cornerY = Math.min(b.y, g.h - b.y);
-    const corner = cornerX < 60 && cornerY < 60 && cornerX + cornerY < -25;
+    const corner = cornerX < g.cornerWidth * .65 && cornerY < g.cornerWidth * .65 && cornerX + cornerY < -10;
     if (middle || corner || b.x < -120 || b.x > g.w + 120 || b.y < -120 || b.y > g.h + 120) {
       b.sunk = true;
       b.vx = b.vy = b.wx = b.wy = b.wz = 0;
@@ -275,5 +300,5 @@
     return hit;
   }
 
-  globalThis.CuePhysics = {STEP, MAX_SPIN, COLORS, ball, tableGeometry, rack, spots, canPlace, respot, strike, step, ray, clamp};
+  globalThis.CuePhysics = {STEP, MAX_SPIN, COLORS, ball, tableGeometry, rack, spots, canPlaceCue, restoreCue, respot, strike, step, ray, clamp};
 })();

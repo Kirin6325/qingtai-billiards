@@ -58,20 +58,20 @@
     }
     ctx.restore();
 
+    ctx.beginPath();
+    ctx.moveTo(g.baulk, 0);
+    ctx.lineTo(g.baulk, h);
+    if (!pool) {
+      ctx.moveTo(g.baulk, h / 2 - 292);
+      ctx.arc(g.baulk, h / 2, 292, -Math.PI / 2, Math.PI / 2);
+    }
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = '#f4edd384';
+    ctx.stroke();
     if (pool) {
-      ctx.fillStyle = '#f4edd33a';
-      dot(ctx, w / 4, h / 2, 5.5, ctx.fillStyle);
-      dot(ctx, 3 * w / 4, h / 2, 5.5, ctx.fillStyle);
+      dot(ctx, w / 4, h / 2, 5.5, '#f4edd384');
+      dot(ctx, g.baulk, h / 2, 5.5, '#f4edd384');
     } else {
-      const baulk = w - 737;
-      ctx.beginPath();
-      ctx.moveTo(baulk, 0);
-      ctx.lineTo(baulk, h);
-      ctx.moveTo(baulk, h / 2 - 292);
-      ctx.arc(baulk, h / 2, 292, -Math.PI / 2, Math.PI / 2);
-      ctx.lineWidth = 4.5;
-      ctx.strokeStyle = '#f4edd384';
-      ctx.stroke();
       for (const [x, y] of Object.values(CuePhysics.spots(g))) dot(ctx, x, y, 5.2, '#f4edd38f');
     }
 
@@ -227,17 +227,32 @@
       drawTable(bg, g);
     }
 
-    function draw(g, balls, aim) {
+    function draw(g, balls, aim, placement) {
       layout(g);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(layer, 0, 0);
       ctx.setTransform(density * transform.scale, 0, 0, density * transform.scale, density * transform.x, density * transform.y);
+      if (placement && !balls[0].sunk) {
+        ctx.fillStyle = '#dcffb41c';
+        if (placement === 'break') ctx.fillRect(g.baulk, g.r, g.w - g.r - g.baulk, g.h - 2 * g.r);
+        if (placement === 'd') {
+          ctx.beginPath();
+          ctx.arc(g.baulk, g.h / 2, 292, -Math.PI / 2, Math.PI / 2);
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.arc(balls[0].x, balls[0].y, g.r + 9, 0, Math.PI * 2);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#edffc1';
+        ctx.stroke();
+      }
       if (aim && !balls[0].sunk) drawAim(ctx, g, balls, aim);
       for (const b of balls) if (!b.sunk) drawBall(ctx, b, g.r);
     }
 
-    function point(event) {
+    function point(event, g) {
+      layout(g);
       const rect = canvas.getBoundingClientRect();
       return {x: (event.clientX - rect.left - transform.x) / transform.scale,
         y: (event.clientY - rect.top - transform.y) / transform.scale};

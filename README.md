@@ -6,7 +6,7 @@
 
 从 [Gitee 发行版](https://gitee.com/gsn6325/qingtai-billiards/releases/latest) 或 [GitHub Releases](https://github.com/Kirin6325/qingtai-billiards/releases/latest) 下载 `Qingtai-版本号.apk`。安装后可以在游戏首页右上角检查更新，或开启「发现新版时自动下载」。游戏优先从 Gitee 检查和下载，失败时会尝试 GitHub。自动发现新版时会在首页显示中文更新日志，点「更新」后按 Android 的系统提示完成安装。 [更新日志](CHANGELOG.md)
 
-游戏和局域网房间可以离线使用。联机时两台设备连同一个 Wi‑Fi 或热点。客机也可以用浏览器打开房主分享的地址。
+游戏和局域网房间可以离线使用。联机时两台设备连同一个 Wi‑Fi 或热点。房主选「创建房间」并告诉同学屏幕上的 6 位房间号，同学选「加入房间」，从搜索结果里选中对应房间并确认。网络限制自动搜索时，可以手动输入房主 IP 和房间号，也可以用浏览器打开房主分享的加入地址。
 
 ## 构建和发布
 

@@ -137,15 +137,13 @@ input:focus-visible,
   font-family: "Songti SC", "SimSun", serif;
   font-size: clamp(22px, 4vh, 34px);
 }
-.entry-choices,
-.entry-connection {
+.entry-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(178px, 100%), 1fr));
   gap: 10px;
   align-items: stretch;
 }
-.entry-choices button,
-.entry-connection > div {
+.entry-choices button {
   padding: clamp(10px, 2.8vh, 27px) 14px;
   border: 1px solid #4b6150;
   border-radius: 10px;
@@ -572,17 +570,12 @@ dialog::backdrop {
 .join-row button {
   flex-shrink: 0;
 }
-.entry-connection p,
-#net-status,
+.lobby-status,
 #guest-status,
 .room-info {
   font-size: 12px;
   line-height: 1.45;
   color: var(--soft);
-}
-.entry-connection label {
-  display: block;
-  font-size: 13px;
 }
 .join-row input {
   min-width: 0;
@@ -593,11 +586,56 @@ dialog::backdrop {
   color: var(--text);
   border-radius: 8px;
 }
-#net-status,
+.lobby-status,
 .room-info {
   margin: 10px 0 0;
   white-space: pre-line;
   overflow-wrap: anywhere;
+}
+.lan-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.lan-toolbar .lobby-status { margin: 0; }
+.lan-toolbar button { flex-shrink: 0; }
+.room-results {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  max-height: clamp(62px, 24dvh, 230px);
+  overflow-y: auto;
+  margin: 8px 0;
+  padding: 0;
+}
+.room-results button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.room-results button[aria-pressed="true"] {
+  border-color: var(--gold);
+  background: #364a30;
+}
+.room-results span { color: var(--soft); }
+.manual-join { margin-top: 10px; font-size: 13px; }
+.manual-join summary { cursor: pointer; color: var(--soft); }
+.room-invite {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 8px;
+  color: var(--soft);
+}
+.room-invite strong {
+  color: var(--text);
+  font-size: 27px;
+  letter-spacing: .09em;
+  font-variant-numeric: tabular-nums;
 }
 .room-actions {
   flex-wrap: wrap;

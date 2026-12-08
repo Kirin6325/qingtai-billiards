@@ -26,11 +26,16 @@ import java.io.InputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -40,10 +45,15 @@ public final class MainActivity extends Activity {
     private static final String BRIDGE = "CueAndroid";
     private WebView web;
     private InAppUpdater updater;
+    private final ExecutorService scans = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean scanning = new AtomicBoolean();
+    private final SecureRandom random = new SecureRandom();
     private boolean foreground;
     private boolean updateHome;
+    private boolean returnToRooms;
     private volatile String guestHost;
     private volatile RoomServer room;
+    private RoomDiscovery discovery;
     private int roomVersion;
 
     @Override public void onCreate(Bundle state) {
@@ -74,13 +84,17 @@ public final class MainActivity extends Activity {
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (guestHost != null && request.isForMainFrame()) {
-                    Toast.makeText(MainActivity.this, "连不上房主。请核对 IP，并确认双方连接同一个局域网。", Toast.LENGTH_LONG).show();
+                    Toast.makeText(MainActivity.this, "连不上房主。请确认双方连接同一个局域网，再重新搜索。", Toast.LENGTH_LONG).show();
                     loadLocal();
                 }
             }
 
             @Override public void onPageFinished(WebView view, String url) {
                 if (LOCAL_PAGE.equals(url)) {
+                    if (returnToRooms) {
+                        returnToRooms = false;
+                        view.evaluateJavascript("window.cueOpenLanJoin && window.cueOpenLanJoin()", null);
+                    }
                     updater.refreshBadge();
                     view.evaluateJavascript("window.cueReportUpdateHome && window.cueReportUpdateHome()", null);
                 }
@@ -107,6 +121,7 @@ public final class MainActivity extends Activity {
     }
 
     private void loadLocal() {
+        returnToRooms = guestHost != null;
         guestHost = null;
         updateHome = false;
         web.getSettings().setBlockNetworkLoads(true);
@@ -160,6 +175,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         stopRoom();
+        scans.shutdownNow();
         updater.close();
         web.destroy();
         super.onDestroy();
@@ -167,6 +183,8 @@ public final class MainActivity extends Activity {
 
     private void stopRoom() {
         roomVersion++;
+        if (discovery != null) discovery.close();
+        discovery = null;
         RoomServer current = room;
         room = null;
         if (current != null) current.close();
@@ -185,11 +203,12 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void startRoom() {
+    private void startRoom(String mode) {
         stopRoom();
         int version = roomVersion;
+        String code = Integer.toString(100000 + random.nextInt(900000));
         try {
-            room = new RoomServer(RoomServer.PORT, new RoomServer.Listener() {
+            RoomServer hosting = new RoomServer(RoomServer.PORT, code, new RoomServer.Listener() {
                 @Override public InputStream asset(String name) throws IOException { return getAssets().open(name); }
 
                 @Override public void event(String type, String value) {
@@ -198,7 +217,13 @@ public final class MainActivity extends Activity {
                     });
                 }
             });
-            event("hosting", new JSONArray(localAddresses()).toString());
+            room = hosting;
+            try {
+                discovery = new RoomDiscovery(code, mode, hosting::hasFreeSeat);
+            } catch (IOException | SecurityException unavailable) {
+                // Joining by browser link or IP is still available.
+            }
+            event("hosting", new JSONArray().put(code).put(new JSONArray(localAddresses())).put(discovery != null).toString());
         } catch (IOException | SecurityException failed) {
             event("error", JSONObject.quote("无法开房。请检查局域网访问权限或 8765 端口是否已占用。"));
         }
@@ -216,7 +241,7 @@ public final class MainActivity extends Activity {
                 Enumeration<InetAddress> addresses = network.getInetAddresses();
                 while (addresses.hasMoreElements()) {
                     InetAddress address = addresses.nextElement();
-                    if (address instanceof Inet4Address && isLocalAddress(address.getHostAddress())) result.add(address.getHostAddress());
+                    if (address instanceof Inet4Address && RoomDiscovery.isLocalAddress(address.getHostAddress())) result.add(address.getHostAddress());
                 }
             }
         } catch (IOException | SecurityException unavailable) { }
@@ -225,16 +250,6 @@ public final class MainActivity extends Activity {
 
     private static boolean preferred(String name) {
         return name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("eth");
-    }
-
-    private static boolean isLocalAddress(String value) {
-        if (value == null || !value.matches("(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}")) return false;
-        String[] parts = value.split("\\.");
-        for (String part : parts) if (Integer.parseInt(part) > 255) return false;
-        int a = Integer.parseInt(parts[0]);
-        int b = Integer.parseInt(parts[1]);
-        return a == 10 || a == 192 && b == 168 || a == 172 && b >= 16 && b <= 31
-            || a == 169 && b == 254 || a == 100 && b >= 64 && b <= 127;
     }
 
     public final class Bridge {
@@ -252,23 +267,51 @@ public final class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface public void startRoom() { runOnUiThread(MainActivity.this::startRoom); }
+        @JavascriptInterface public void startRoom(String mode) {
+            if (RoomDiscovery.validMode(mode)) runOnUiThread(() -> MainActivity.this.startRoom(mode));
+        }
         @JavascriptInterface public void stopRoom() { runOnUiThread(MainActivity.this::stopRoom); }
+
+        @JavascriptInterface public boolean scanRooms(int request) {
+            if (guestHost != null || !scanning.compareAndSet(false, true)) return false;
+            try {
+                scans.execute(() -> {
+                    JSONArray rooms = new JSONArray();
+                    boolean completed = false;
+                    try {
+                        for (RoomDiscovery.Advertisement result : RoomDiscovery.scan()) {
+                            rooms.put(new JSONArray().put(result.code).put(result.address).put(result.mode).put(result.available));
+                        }
+                        completed = true;
+                    } catch (IOException | SecurityException unavailable) {
+                        // Manual joining remains available when broadcast fails.
+                    } finally {
+                        scanning.set(false);
+                    }
+                    String result = new JSONArray().put(request).put(rooms).put(completed).toString();
+                    runOnUiThread(() -> event("room-list", result));
+                });
+                return true;
+            } catch (RejectedExecutionException stopped) {
+                scanning.set(false);
+                return false;
+            }
+        }
 
         @JavascriptInterface public void publish(String value) {
             RoomServer current = room;
             if (current != null && value != null && value.length() <= 16000) current.publish(value);
         }
 
-        @JavascriptInterface public boolean joinRoom(String address) {
-            if (!isLocalAddress(address)) return false;
+        @JavascriptInterface public boolean joinRoom(String address, String code) {
+            if (!RoomDiscovery.isLocalAddress(address) || !RoomDiscovery.validCode(code)) return false;
             runOnUiThread(() -> {
                 stopRoom();
                 updateHome = false;
                 guestHost = address;
                 web.removeJavascriptInterface(BRIDGE);
                 web.getSettings().setBlockNetworkLoads(false);
-                web.loadUrl("http://" + address + ":" + RoomServer.PORT + "/play");
+                web.loadUrl("http://" + address + ":" + RoomServer.PORT + "/play?room=" + code);
             });
             return true;
         }

@@ -10,9 +10,15 @@
   const group = id => id >= 1 && id <= 7 ? 'solid' : id >= 9 && id <= 15 ? 'stripe' : null;
   const points = id => red(id) ? 1 : color(id) ? colorIds.indexOf(id) + 2 : 0;
 
-  function newState() {
+  function newState(mode, practice) {
     return {turn: 0, score: [0, 0], groups: [null, null], phase: 'red', clear: 0, nomination: 'black',
-      opening: true, inHand: false, winner: null, notice: '拖动台面瞄准，滚轮微调'};
+      opening: true, inHand: mode === 'pool' || !practice, winner: null, notice: '单击或滑动台面瞄准，滚轮微调'};
+  }
+
+  function placementArea(state, mode, practice) {
+    if (!state.inHand) return null;
+    if (mode === 'pool' && state.opening) return 'break';
+    return mode === 'snooker' && !practice ? 'd' : 'table';
   }
 
   function available(balls, id) { return balls.some(b => b.id === id && !b.sunk); }
@@ -57,7 +63,6 @@
       state.phase = balls.some(b => !b.sunk && red(b.id)) ? 'red' : 'clear';
     }
     state.notice = '30 秒未出杆 · 换手';
-    if (state.inHand) state.notice += mode === 'snooker' ? ' · 在 D 区摆白球' : ' · 点击台面摆白球';
   }
 
   function finishPool(g, state, balls, shot) {
@@ -88,7 +93,7 @@
     if (foul) {
       state.inHand = true;
       balls[0].sunk = true;
-      state.notice = `${scratch ? '白球落袋' : wrongFirst ? '未先碰到合法目标球' : '碰球后无进球也无吃库'} · 点击台面摆白球`;
+      state.notice = scratch ? '白球落袋' : wrongFirst ? '未先碰到合法目标球' : '碰球后无进球也无吃库';
     } else if (wasOpening && black) {
       state.notice = '开球黑八落袋，已复位';
     } else {
@@ -130,7 +135,7 @@
         balls[0].sunk = true;
         state.inHand = true;
         state.turn = opponent;
-        state.notice = '同分争黑 · 在 D 区摆白球';
+        state.notice = '同分争黑';
       }
     } else if (wasClear) {
       if (!foul && pots.length) state.clear++;
@@ -140,7 +145,6 @@
     } else {
       state.phase = redsLeft ? 'red' : 'clear';
     }
-    if (state.inHand && scratch && state.winner === null) state.notice += ' · 在 D 区摆白球';
   }
 
   function finish(g, state, balls, shot, practice) {
@@ -151,14 +155,15 @@
     }
     const scratch = shot.potted.includes(0);
     const count = shot.potted.length - Number(scratch);
+    state.opening = false;
     if (scratch) {
       state.inHand = true;
-      state.notice = '白球落袋 · 点击台面摆白球';
+      state.notice = '白球落袋';
       return;
     }
-    state.notice = count ? `进球 ${count} 颗` : '拖动台面瞄准，滚轮微调';
+    state.notice = count ? `进球 ${count} 颗` : '单击或滑动台面瞄准，滚轮微调';
   }
 
   globalThis.CueRules = {newState, begin, finish, group, groupNames, countGroup, targetLabel, colorIds, colorNames, nominated, available,
-    firstBallLegal, timeOut};
+    firstBallLegal, timeOut, placementArea};
 })();

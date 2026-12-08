@@ -11,16 +11,20 @@
   const room = $('room');
   const native = window.CueAndroid;
   const browserGuest = /^https?:$/.test(location.protocol) && location.pathname === '/play';
+  const apkGuest = browserGuest && navigator.userAgent.includes('QingtaiApk/');
+  const roomCodeFromLink = new URLSearchParams(location.search).get('room') || '';
   const modeNames = {pool: '中式八球', snooker: '斯诺克'};
-  const entryPages = ['home', 'choose-table', 'lan-setup', 'guest-entry'];
+  const entryPages = ['home', 'lan-choice', 'choose-table', 'lan-join', 'guest-entry'];
   const shotDuration = 30_000;
   const aimInterval = 70;
   const fullCircle = 2 * Math.PI;
   const increment = .05 * Math.PI / 180;
+  const dragThreshold = 6;
+  const dragSensitivity = .35 * Math.PI / 180;
   let mode = 'pool';
   let geometry = P.tableGeometry(mode);
   let balls = P.rack(geometry);
-  let rules = R.newState();
+  let rules = R.newState(mode, true);
   let session = browserGuest ? 'guest' : 'practice';
   let choice = 'practice';
   let selectedMode = 'pool';
@@ -42,6 +46,7 @@
   let guestRequest = false;
   let guestToken = '';
   let roomAddress = '';
+  let roomCode = '';
   let roomDetails = '';
   let frameNumber = -1;
   let lastFrame = 0;
@@ -58,16 +63,32 @@
   let lastGuestAim = null;
   let lastAimRequest = -Infinity;
   let sendingAim = false;
+  let placementDrag = null;
+  let scanTimer;
+  let scanRequest = 0;
+  let foundRooms = [];
+  let roomListKey = '';
+  let selectedRoom = '';
 
   function networkSession() { return session === 'host' || session === 'guest'; }
 
   function showScreen(next) {
+    const previous = screen;
     screen = next;
     $('game').hidden = next !== 'game';
     $('entry').hidden = next === 'game';
     for (const page of entryPages) $(page).hidden = next !== page;
     dirty = true;
     native?.setUpdateHome?.(next === 'home');
+    if (previous === 'lan-join' && next !== previous) clearInterval(scanTimer);
+    if (next === 'lan-join' && next !== previous) {
+      foundRooms = [];
+      selectedRoom = '';
+      renderRooms();
+      $('net-status').textContent = '';
+      scanRooms(true);
+      scanTimer = setInterval(() => scanRooms(false), 3000);
+    }
   }
 
   function controlsAllowed() {
@@ -77,7 +98,8 @@
     return true;
   }
 
-  function canAim() { return controlsAllowed() && !rules.inHand; }
+  function canAim() { return controlsAllowed() && !balls[0].sunk && !placementDrag; }
+  function placementArea() { return R.placementArea(rules, mode, session === 'practice'); }
 
   function localAim() { return {angle: localAngle, side, power}; }
 
@@ -91,7 +113,7 @@
   }
 
   function roomCanShowAim() {
-    return connected && !emergency && !shot && !remoteMoving && rules.winner === null && !rules.inHand && !balls[0].sunk;
+    return connected && !emergency && !shot && !remoteMoving && rules.winner === null && !placementDrag && !balls[0].sunk;
   }
 
   function currentRoomAim() {
@@ -125,8 +147,12 @@
     else if (session === 'host' && !connected) notice = '房间等待玩家加入';
     else if (session === 'guest' && (!connected || !remoteReady)) notice = '等待房主同步';
     else if (moving) notice = '球在滚动…';
-    else if (rules.winner === null && !practice && mode === 'snooker' && !rules.inHand) {
-      notice = `${notice} · 目标 ${R.targetLabel(rules, balls)}`;
+    else if (rules.winner === null) {
+      const area = placementArea();
+      if (area && controlsAllowed()) {
+        const hint = {break: '按住白球，在发球线后摆球', d: '按住白球，在 D 区摆球', table: '按住白球，在台面空位摆球'}[area];
+        notice = rules.notice.startsWith('单击') ? hint : `${notice} · ${hint}`;
+      } else if (!practice && mode === 'snooker') notice = `${notice} · 目标 ${R.targetLabel(rules, balls)}`;
     }
     $('notice').textContent = notice;
     for (let i = 0; i < 2; i++) {
@@ -157,10 +183,13 @@
     $('shot-clock').hidden = !activeRoom;
     $('clock-label').textContent = emergency ? '已暂停' : moving ? '球在滚动' : '出杆倒计时';
     drawClock(performance.now());
-    $('host').disabled = !native || activeRoom || networkBusy;
+    for (const button of $('choose-table').querySelectorAll('[data-mode]')) button.disabled = networkBusy;
     $('copy-link').hidden = session !== 'host' || !roomAddress;
     $('join').disabled = !native || activeRoom || networkBusy;
     $('address').disabled = !native || activeRoom || networkBusy;
+    $('manual-code').disabled = $('address').disabled;
+    $('scan-rooms').disabled = !native || networkBusy;
+    $('confirm-join').disabled = !native || networkBusy || !foundRooms.some(candidate => candidate.key === selectedRoom && candidate.available);
   }
 
   function chip(id) {
@@ -282,7 +311,8 @@
     mode = newMode;
     geometry = P.tableGeometry(mode);
     balls = P.rack(geometry);
-    rules = R.newState();
+    rules = R.newState(mode, session === 'practice');
+    placementDrag = null;
     shot = null;
     remoteMoving = false;
     accumulator = 0;
@@ -357,24 +387,18 @@
     const now = performance.now();
     syncClock(now);
     if (action.revision !== revision || actor !== rules.turn || emergency || shot || rules.winner !== null) return false;
-    if (action.kind === 'shoot' && !rules.inHand) {
+    if (action.kind === 'shoot' && !balls[0].sunk) {
       const values = [action.angle, action.power, action.side, action.top];
       if (!values.every(Number.isFinite) || Math.abs(action.angle) > fullCircle || action.power < .01 || action.power > 1 ||
           Math.hypot(action.side, action.top) > P.MAX_SPIN + .00001) return false;
       shot = R.begin(rules, balls, mode);
+      rules.inHand = false;
       accumulator = 0;
       P.strike(geometry, balls[0], action.angle, action.power, action.side, action.top);
       syncClock(now);
     } else if (action.kind === 'place' && rules.inHand) {
-      if (![action.x, action.y].every(Number.isFinite) || !P.canPlace(geometry, balls, action.x, action.y, session !== 'practice')) {
-        rules.notice = mode === 'snooker' && session !== 'practice' ? '请在 D 区空位摆白球' : '请在台面空位摆白球';
-        showStatus();
-        publish();
-        return false;
-      }
+      if (![action.x, action.y].every(Number.isFinite) || !P.canPlaceCue(geometry, balls, action.x, action.y, placementArea())) return false;
       Object.assign(balls[0], P.ball(0, action.x, action.y));
-      rules.inHand = false;
-      rules.notice = '白球已摆好';
     } else if (action.kind === 'nominate' && mode === 'snooker' && rules.phase === 'color' &&
         R.colorIds.includes(action.ball) && R.available(balls, action.ball)) {
       rules.nomination = action.ball;
@@ -445,6 +469,7 @@
         if (!P.step(geometry, balls, shot)) {
           const oldTurn = rules.turn;
           R.finish(geometry, rules, balls, shot, session === 'practice');
+          if (rules.inHand && rules.winner === null && balls[0].sunk) P.restoreCue(geometry, balls, placementArea());
           shot = null;
           clockRemaining = shotDuration;
           deadline = null;
@@ -466,12 +491,14 @@
       const aim = displayedAim();
       const guide = aim ? {...aim, isLegal: id => session === 'practice' || R.firstBallLegal(rules, balls, mode, id)} : null;
       const interpolation = P.clamp((now - arrivalTime) / 65, 0, 1);
-      const shownBalls = remoteMoving && priorPositions ? balls.map((b, i) => {
+      const area = controlsAllowed() ? placementArea() : null;
+      const shownBalls = placementDrag?.revision === revision && area ? [placementDrag.cue, ...balls.slice(1)]
+        : remoteMoving && priorPositions ? balls.map((b, i) => {
         const prior = priorPositions[i];
         return b.sunk || prior.sunk || b.id !== prior.id ? b : {...b,
           x: prior.x + (b.x - prior.x) * interpolation, y: prior.y + (b.y - prior.y) * interpolation};
       }) : balls;
-      view.draw(geometry, shownBalls, guide);
+      view.draw(geometry, shownBalls, guide, area);
       dirty = false;
     }
     requestAnimationFrame(chartFrame);
@@ -491,28 +518,71 @@
     function release(event) {
       if (event.pointerId !== active) return;
       active = null;
-      if (end && event.type === 'pointerup') end(event);
+      end?.(event, event.type === 'pointerup');
     }
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) element.addEventListener(type, release);
   }
 
-  function aimAt(event) {
-    const point = view.point(event);
-    const x = point.x - balls[0].x;
-    const y = point.y - balls[0].y;
-    if (Math.hypot(x, y) > geometry.r * .5) setAngle(Math.atan2(y, x));
+  function onEmptyCloth(point) {
+    return point.x >= 0 && point.x <= geometry.w && point.y >= 0 && point.y <= geometry.h
+      && !balls.some(b => !b.sunk && Math.hypot(b.x - point.x, b.y - point.y) <= geometry.r);
   }
 
-  let placing = false;
+  function moveCue(event) {
+    if (!controlsAllowed() || placementDrag.revision !== revision || !placementArea()) return;
+    const point = view.point(event, geometry);
+    const x = point.x + placementDrag.offsetX;
+    const y = point.y + placementDrag.offsetY;
+    if (!P.canPlaceCue(geometry, balls, x, y, placementArea())) return;
+    placementDrag.cue = P.ball(0, x, y);
+    dirty = true;
+  }
+
+  let aimGesture;
+  function moveAim(event) {
+    if (!canAim() || aimGesture.revision !== revision) return;
+    const x = event.clientX - aimGesture.x;
+    const y = event.clientY - aimGesture.y;
+    if (!aimGesture.axis && Math.hypot(x, y) >= dragThreshold) aimGesture.axis = Math.abs(x) >= Math.abs(y) ? 'x' : 'y';
+    if (!aimGesture.axis) return;
+    const distance = aimGesture.axis === 'x' ? x : y;
+    setAngle(aimGesture.angle + distance * dragSensitivity);
+  }
+
   bindDrag(table, event => {
     if (!controlsAllowed()) return false;
-    placing = rules.inHand;
-    if (!placing) aimAt(event);
+    const point = view.point(event, geometry);
+    const cue = balls[0];
+    if (placementArea() && !cue.sunk && Math.hypot(cue.x - point.x, cue.y - point.y) <= geometry.r * 1.4) {
+      placementDrag = {cue, revision, offsetX: cue.x - point.x, offsetY: cue.y - point.y};
+      dirty = true;
+      showStatus();
+      return true;
+    }
+    if (!canAim() || !onEmptyCloth(point)) return false;
+    aimGesture = {x: event.clientX, y: event.clientY, angle: localAngle, revision, axis: null};
     return true;
   }, event => {
-    if (!placing && canAim()) aimAt(event);
-  }, event => {
-    if (placing && rules.inHand) dispatch({kind: 'place', ...view.point(event)});
+    if (placementDrag) moveCue(event);
+    else if (aimGesture) moveAim(event);
+  }, (event, released) => {
+    if (placementDrag) {
+      if (released) moveCue(event);
+      const {cue, revision: started} = placementDrag;
+      placementDrag = null;
+      dirty = true;
+      if (released && started === revision && (cue.x !== balls[0].x || cue.y !== balls[0].y)) {
+        dispatch({kind: 'place', x: cue.x, y: cue.y});
+      }
+      showStatus();
+    } else if (aimGesture) {
+      if (released && canAim() && aimGesture.revision === revision) {
+        moveAim(event);
+        const point = view.point(event, geometry);
+        if (!aimGesture.axis && onEmptyCloth(point)) setAngle(Math.atan2(point.y - balls[0].y, point.x - balls[0].x));
+      }
+      aimGesture = null;
+    }
   });
 
   let wheelX = 0;
@@ -585,32 +655,47 @@
     colorRow.append(button);
   }
 
-  function networkStatus(text) { $('net-status').textContent = text; }
-
   function selectLocal(nextSession, nextScreen) {
     if (session === 'host') native.stopRoom();
     connected = false;
     networkBusy = false;
     session = nextSession;
     roomAddress = '';
+    roomCode = '';
     roomDetails = '';
     if (room.open) room.close();
-    networkStatus('');
     showScreen(nextScreen);
     reset(selectedMode);
   }
 
+  function chooseTable() {
+    const hosting = choice === 'host';
+    $('table-title').textContent = hosting ? '创建房间 · 选择球种' : '选择台球种类';
+    $('table-back').dataset.back = hosting ? 'lan-choice' : 'home';
+    $('table-back').textContent = hosting ? '‹ 返回局域网联机' : '‹ 返回玩法';
+    $('host-status').textContent = '';
+    showScreen('choose-table');
+  }
+
   for (const button of document.querySelectorAll('[data-session]')) button.onclick = () => {
     choice = button.dataset.session;
-    showScreen('choose-table');
+    if (choice === 'host') showScreen('lan-choice');
+    else chooseTable();
   };
+  $('create-room').onclick = () => { choice = 'host'; chooseTable(); };
+  $('find-room').onclick = () => showScreen('lan-join');
+  window.cueOpenLanJoin = () => { choice = 'host'; showScreen('lan-join'); };
   for (const button of document.querySelectorAll('[data-mode]')) button.onclick = () => {
     selectedMode = button.dataset.mode;
     if (choice === 'host') {
-      $('lobby-mode').textContent = modeNames[selectedMode];
-      networkStatus(native ? '' : '在 APK 内可以开房，也可以用浏览器打开房主分享的地址加入。');
-      showScreen('lan-setup');
+      if (!native) {
+        $('host-status').textContent = '请在青台 APK 内创建房间。';
+        return;
+      }
+      networkBusy = true;
       showStatus();
+      $('host-status').textContent = '正在创建房间…';
+      native.startRoom(selectedMode);
     } else selectLocal(choice, 'game');
   };
   for (const button of document.querySelectorAll('[data-back]')) button.onclick = () => {
@@ -619,6 +704,8 @@
 
   function showRoomDetails() {
     const info = $('room-info');
+    $('room-invite').hidden = !networkSession() || !roomCode;
+    $('room-code').textContent = roomCode;
     info.hidden = !networkSession();
     info.textContent = [roomDetails, '联机时用「老师来了」暂停双方倒计时。'].filter(Boolean).join('\n');
   }
@@ -649,36 +736,80 @@
   window.cueBack = () => {
     if (room.open) room.close();
     else if (screen === 'game') openMenu();
-    else if (screen === 'choose-table') showScreen('home');
-    else if (screen === 'lan-setup') { if (!networkBusy) showScreen('choose-table'); }
+    else if (screen === 'choose-table') { if (!networkBusy) showScreen($('table-back').dataset.back); }
+    else if (screen === 'lan-choice') showScreen('home');
+    else if (screen === 'lan-join') { if (!networkBusy) showScreen('lan-choice'); }
     else return false;
     return true;
   };
 
-  $('host').onclick = () => {
-    if (!native) return;
-    networkBusy = true;
-    showStatus();
-    networkStatus('正在开房…');
-    native.startRoom();
-  };
-
-  $('join').onclick = () => {
-    const address = $('address').value.trim();
-    if (!native || !native.joinRoom(address)) {
-      networkStatus('请输入房主显示的局域网 IPv4 地址，例如 192.168.1.23。');
+  function scanRooms(manual) {
+    if (!native?.scanRooms) {
+      $('scan-status').textContent = '请使用青台 APK 搜索，或在浏览器打开房主分享的地址。';
       return;
     }
+    if (networkBusy) return;
+    const next = scanRequest + 1;
+    if (native.scanRooms(next)) {
+      scanRequest = next;
+      if (manual) $('scan-status').textContent = '正在搜索同一局域网的房间…';
+    }
+  }
+
+  function renderRooms() {
+    if (!foundRooms.some(candidate => candidate.key === selectedRoom && candidate.available)) selectedRoom = '';
+    const list = $('room-results');
+    const listKey = JSON.stringify(foundRooms);
+    if (roomListKey !== listKey) {
+      roomListKey = listKey;
+      list.replaceChildren(...foundRooms.map(candidate => {
+        const item = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.key = candidate.key;
+        button.disabled = !candidate.available;
+        const code = document.createElement('strong');
+        code.textContent = candidate.code;
+        const details = document.createElement('span');
+        details.textContent = `${modeNames[candidate.mode]} · ${candidate.available ? '等待加入' : '已满'}`;
+        button.append(code, details);
+        button.onclick = () => { selectedRoom = candidate.key; renderRooms(); };
+        item.append(button);
+        return item;
+      }));
+    }
+    for (const button of list.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.key === selectedRoom));
+    }
+    showStatus();
+  }
+
+  function joinRoom(address, code) {
+    if (!native || networkBusy) return;
+    if (!native.joinRoom(address, code)) {
+      $('net-status').textContent = '请输入房主显示的局域网 IPv4 地址和 6 位房间号。';
+      return;
+    }
+    $('net-status').textContent = `正在加入房间 ${code}…`;
     networkBusy = true;
     showStatus();
+  }
+
+  $('scan-rooms').onclick = () => scanRooms(true);
+  $('confirm-join').onclick = () => {
+    const candidate = foundRooms.find(item => item.key === selectedRoom && item.available);
+    if (candidate) joinRoom(candidate.address, candidate.code);
   };
-  $('address').onkeydown = event => { if (event.key === 'Enter' && !$('join').disabled) $('join').click(); };
+  $('manual-join').onsubmit = event => {
+    event.preventDefault();
+    joinRoom($('address').value.trim(), $('manual-code').value.trim());
+  };
   $('copy-link').onclick = () => {
     native.copyRoomLink(roomAddress);
     $('room-info').textContent = `已复制浏览器加入地址\n${roomAddress}`;
   };
 
-  function showGuestEntry(message) {
+  function showGuestEntry(message, enterCode = false) {
     if (room.open) room.close();
     connected = false;
     networkBusy = false;
@@ -687,19 +818,28 @@
     deadline = null;
     showScreen('guest-entry');
     $('guest-status').textContent = message;
-    $('guest-rejoin').hidden = false;
+    $('guest-rejoin').hidden = enterCode;
+    $('guest-code-form').hidden = !enterCode;
+    $('guest-back').hidden = !apkGuest;
     showStatus();
   }
 
   $('guest-rejoin').onclick = () => location.reload();
+  $('guest-back').onclick = () => { location.href = 'qingtai://home'; };
+  $('guest-code-form').onsubmit = event => {
+    event.preventDefault();
+    const url = new URL(location.href);
+    url.searchParams.set('room', $('guest-code').value);
+    location.replace(url.href);
+  };
   $('disconnect').onclick = async () => {
     if (browserGuest) {
       const leaving = request('/room/leave', 'POST').catch(() => {});
       guestToken = '';
-      try { sessionStorage.removeItem('cue-room'); } catch (_) { /* Storage is optional. */ }
+      try { sessionStorage.removeItem(`cue-room:${roomCodeFromLink}`); } catch (_) { /* Storage is optional. */ }
       showGuestEntry('已退出房间。');
       await leaving;
-      if (navigator.userAgent.includes('QingtaiApk/')) location.href = 'qingtai://home';
+      if (apkGuest) location.href = 'qingtai://home';
     } else {
       selectLocal('practice', 'home');
     }
@@ -707,15 +847,24 @@
 
   window.cueNativeEvent = (type, value) => {
     if (type === 'hosting') {
+      const [code, addresses, discoverable] = value;
       session = 'host';
       networkBusy = false;
       connected = false;
-      roomAddress = value[0] ? `http://${value[0]}:8765/play` : '';
-      roomDetails = value.length ? `房主 IP：${value.join(' 或 ')}\n浏览器加入：${roomAddress}`
+      roomCode = code;
+      roomAddress = addresses[0] ? `http://${addresses[0]}:8765/play?room=${code}` : '';
+      roomDetails = addresses.length ? `${discoverable ? '同一局域网内可按房间号搜索。' : '自动搜索不可用，请分享浏览器地址或手动填写 IP 和房间号。'}\n房主 IP：${addresses.join(' 或 ')}\n浏览器加入：${roomAddress}`
         : '房间已启动。请连接 Wi‑Fi 或开启热点，再查看手机的局域网 IPv4 地址。';
       showScreen('game');
       reset(selectedMode);
       openMenu();
+    } else if (type === 'room-list' && screen === 'lan-join' && !networkBusy && value[0] === scanRequest) {
+      const [, results, completed] = value;
+      foundRooms = results.map(([code, address, mode, available]) => ({key: `${code}/${address}`, code, address, mode, available}))
+        .sort((a, b) => Number(b.available) - Number(a.available) || a.key.localeCompare(b.key));
+      $('scan-status').textContent = foundRooms.length ? '选择房主显示的房间号，再确认加入。' : completed
+        ? '暂未找到房间。请确认双方连着同一个 Wi‑Fi 或热点。' : '自动搜索不可用，可以手动输入房主 IP。';
+      renderRooms();
     } else if (type === 'connected' && session === 'host') {
       connected = true;
       dirty = true;
@@ -740,14 +889,15 @@
       } catch (_) { /* Ignore invalid game messages. */ }
     } else if (type === 'error') {
       networkBusy = false;
-      if (session === 'host') selectLocal('practice', 'lan-setup');
-      networkStatus(value);
+      if (session === 'host') selectLocal('practice', 'choose-table');
+      $('host-status').textContent = value;
       showStatus();
     }
   };
 
   async function request(path, method = 'GET', body) {
     const headers = guestToken ? {'X-Room-Key': guestToken} : {};
+    if (path === '/room/join' && /^[1-9][0-9]{5}$/.test(roomCodeFromLink)) headers['X-Room-Code'] = roomCodeFromLink;
     if (body) headers['Content-Type'] = 'application/json';
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 4000);
@@ -767,15 +917,20 @@
 
   async function joinBrowser() {
     showScreen('guest-entry');
+    roomCode = /^[1-9][0-9]{5}$/.test(roomCodeFromLink) ? roomCodeFromLink : '';
     networkBusy = true;
     showStatus();
     try {
-      try { guestToken = sessionStorage.getItem('cue-room') || ''; } catch (_) { /* Storage may be disabled. */ }
+      try { guestToken = sessionStorage.getItem(`cue-room:${roomCodeFromLink}`) || ''; } catch (_) { /* Storage may be disabled. */ }
       const response = await request('/room/join', 'POST');
+      if (response.status === 403) {
+        showGuestEntry('请填写房主当前显示的 6 位房间号。', true);
+        return;
+      }
       if (response.status === 409) throw Error('房间已有两位玩家');
       if (!response.ok) throw Error('无法加入房间');
       guestToken = await response.text();
-      try { sessionStorage.setItem('cue-room', guestToken); } catch (_) { /* Storage is optional. */ }
+      try { sessionStorage.setItem(`cue-room:${roomCodeFromLink}`, guestToken); } catch (_) { /* Storage is optional. */ }
       connected = true;
       networkBusy = false;
       showStatus();
