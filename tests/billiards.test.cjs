@@ -63,6 +63,37 @@ test('a ball high enough above another does not register a collision in the over
   assert.equal(cue.z, g.r);
 });
 
+test('a rolling sphere turns by distance over radius around the axis across its path', () => {
+  const g = P.tableGeometry('pool');
+  for (const [vx, vy] of [[600, 0], [0, -600], [400, 400]]) {
+    const b = P.ball(g, 0, 1200, 450);
+    roll(g, b, vx, vy);
+    const shot = R.begin(R.newState('pool', true), [b], 'pool');
+    for (let i = 0; i < 18; i++) P.step(g, [b], shot);
+    const halfAngle = Math.hypot(b.x - 1200, b.y - 450) / (2 * g.r);
+    const speed = Math.hypot(vx, vy);
+    const expected = [-vy / speed * Math.sin(halfAngle), vx / speed * Math.sin(halfAngle), 0, Math.cos(halfAngle)];
+    assert.ok(b.orientation.every((value, i) => Math.abs(value - expected[i]) < 1e-9));
+  }
+});
+
+test('side spin changes the ball orientation without losing unit length', () => {
+  const g = P.tableGeometry('pool');
+  const b = P.ball(g, 0, 1200, 450);
+  P.strike(g, b, 0, .3, .5, 0);
+  const shot = R.begin(R.newState('pool', true), [b], 'pool');
+  P.step(g, [b], shot);
+  assert.ok(b.orientation[2] < 0);
+  assert.ok(Math.abs(Math.hypot(...b.orientation) - 1) < 1e-9);
+});
+
+test('guest interpolation stays normalized when equivalent orientations have opposite quaternion signs', () => {
+  const q = P.normalizeOrientation([1, 0, 0, 1]);
+  const mid = P.blendOrientation(q, q.map(value => -value), .5);
+  assert.ok(mid.every((value, i) => Math.abs(value - q[i]) < 1e-9));
+  assert.ok(Math.abs(Math.hypot(...mid) - 1) < 1e-9);
+});
+
 test('a rolling ball uses the same cushion profile as the guide and bank angle changes with side spin', () => {
   const g = P.tableGeometry('pool');
   function rebound(spin) {

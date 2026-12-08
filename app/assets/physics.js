@@ -63,7 +63,7 @@
   }
 
   function ball(g, id, x, y) {
-    return {id, x, y, z: g.r, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, rotation: 0, pocket: -1, sunk: false};
+    return {id, x, y, z: g.r, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, orientation: [0, 0, 0, 1], pocket: -1, sunk: false};
   }
 
   function spots(g) {
@@ -193,7 +193,39 @@
     b.x += b.vx * STEP;
     b.y += b.vy * STEP;
     b.z += b.vz * STEP;
-    b.rotation = (b.rotation + (b.wz + Math.hypot(b.wx, b.wy) * .21) * STEP) % (2 * Math.PI);
+    rotateBall(b);
+  }
+
+  function rotateBall(b) {
+    const speed = Math.hypot(b.wx, b.wy, b.wz);
+    if (speed === 0) return;
+    const halfAngle = speed * STEP / 2;
+    const factor = Math.sin(halfAngle) / speed;
+    const ax = b.wx * factor;
+    const ay = b.wy * factor;
+    const az = b.wz * factor;
+    const aw = Math.cos(halfAngle);
+    const q = b.orientation;
+    const [x, y, z, w] = q;
+    // Angular velocity is measured in the table frame, so apply the step on the left.
+    q[0] = aw * x + ax * w + ay * z - az * y;
+    q[1] = aw * y - ax * z + ay * w + az * x;
+    q[2] = aw * z + ax * y - ay * x + az * w;
+    q[3] = aw * w - ax * x - ay * y - az * z;
+    normalizeOrientation(q);
+  }
+
+  function normalizeOrientation(q) {
+    const length = Math.hypot(...q);
+    if (!length) return [0, 0, 0, 1];
+    for (let i = 0; i < 4; i++) q[i] /= length;
+    return q;
+  }
+
+  function blendOrientation(from, to, t) {
+    const dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3];
+    const weight = dot < 0 ? -t : t;
+    return normalizeOrientation(from.map((value, i) => value * (1 - t) + to[i] * weight));
   }
 
   // The normal points from a towards b, or towards the static surface when b is null.
@@ -409,5 +441,6 @@
     return hit;
   }
 
-  globalThis.CuePhysics = {STEP, MAX_SPIN, COLORS, ball, tableGeometry, rack, spots, isCloth, canPlaceCue, restoreCue, respot, strike, step, ray, clamp};
+  globalThis.CuePhysics = {STEP, MAX_SPIN, COLORS, ball, tableGeometry, rack, spots, isCloth, canPlaceCue, restoreCue, respot, strike, step, ray, clamp,
+    normalizeOrientation, blendOrientation};
 })();

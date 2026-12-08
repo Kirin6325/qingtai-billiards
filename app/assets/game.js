@@ -326,7 +326,8 @@
     native.publish(JSON.stringify({v: 1, frame: ++lastFrame, revision, mode, rules, moving: Boolean(shot),
       emergency, pauseVersion, clockRemaining: remainingTime(lastPublication), clockRunning: deadline !== null,
       aim: publishedAim ? {angle: publishedAim.angle, side: publishedAim.side, power: publishedAim.power} : null,
-      balls: balls.map(b => [b.id, b.x, b.y, b.rotation, b.sunk, b.z, b.pocket])}));
+      balls: balls.map(b => [b.id, b.x, b.y, 0, b.sunk, b.z, b.pocket,
+        b.orientation.map(value => Math.round(value * 10000) / 10000), Math.round(Math.hypot(b.wx, b.wy, b.wz))])}));
   }
 
   function receiveFrame(frame) {
@@ -348,7 +349,9 @@
     if (!sameTable) geometry = P.tableGeometry(mode);
     priorPositions = sameTable && frame.moving && remoteMoving ? balls : null;
     arrivalTime = now;
-    balls = frame.balls.map(([id, x, y, rotation, sunk, z = geometry.r, pocket = -1]) => ({id, x, y, z, rotation, pocket, sunk}));
+    balls = frame.balls.map(([id, x, y, rotation, sunk, z = geometry.r, pocket = -1, orientation, spinSpeed = 0]) => ({id, x, y, z, pocket, sunk,
+      orientation: Array.isArray(orientation) && orientation.length === 4 && orientation.every(Number.isFinite)
+        ? P.normalizeOrientation(orientation) : [0, 0, Math.sin(rotation / 2 || 0), Math.cos(rotation / 2 || 0)], spinSpeed}));
     rules = frame.rules;
     remoteMoving = frame.moving;
     remoteReady = true;
@@ -483,7 +486,9 @@
         const prior = priorPositions[i];
         return b.sunk || prior.sunk || b.id !== prior.id ? b : {...b,
           x: prior.x + (b.x - prior.x) * interpolation, y: prior.y + (b.y - prior.y) * interpolation,
-          z: prior.z + (b.z - prior.z) * interpolation};
+          z: prior.z + (b.z - prior.z) * interpolation,
+          orientation: P.blendOrientation(prior.orientation, b.orientation, interpolation),
+          spinSpeed: prior.spinSpeed + (b.spinSpeed - prior.spinSpeed) * interpolation};
       }) : balls;
       view.draw(geometry, shownBalls, guide, area);
       dirty = false;

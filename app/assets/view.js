@@ -120,49 +120,162 @@
     }
   }
 
-  function drawBall(ctx, g, b) {
-    if (b.sunk || b.z <= -g.r) return;
-    const pocket = g.pockets[b.pocket];
-    const r = b.z < 0 ? Math.sqrt(g.r * g.r - b.z * b.z) : g.r;
-    if (r < .5) return;
-    const pool = typeof b.id === 'number';
-    const stripe = pool && b.id > 8;
-    const color = COLORS[stripe ? b.id - 8 : String(b.id).split('-')[0]];
-    ctx.save();
-    if (pocket) {
-      ctx.beginPath();
-      ctx.arc(pocket.x, pocket.y, pocket.radius, 0, Math.PI * 2);
-      ctx.clip();
-      ctx.globalAlpha = .55 + .45 * Math.max(0, b.z / g.r);
-    } else if (b.z >= 0) {
-      const lift = Math.max(0, (b.z - g.r) * .32);
-      dot(ctx, b.x + r * .16 + lift, b.y + r * .25 + lift, r * 1.04, '#08130b80');
+  function makeTile(size) {
+    const tile = document.createElement('canvas');
+    tile.width = tile.height = size;
+    return tile;
+  }
+
+  function sphereSamples(size) {
+    const result = [];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const sx = (2 * x + 1) / size - 1;
+        const sy = (2 * y + 1) / size - 1;
+        const distance = Math.hypot(sx, sy);
+        const alpha = CuePhysics.clamp((1 - distance) * size / 2 + .5, 0, 1);
+        if (!alpha) continue;
+        const nx = sx / Math.max(1, distance);
+        const ny = sy / Math.max(1, distance);
+        const nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+        const diffuse = .49 + .50 * Math.max(0, -.47 * nx - .52 * ny + .713 * nz);
+        const highlight = 90 * Math.max(0, -.27 * nx - .30 * ny + .914 * nz) ** 45;
+        result.push({offset: (y * size + x) * 4, nx, ny, nz, diffuse, highlight, alpha: 255 * alpha});
+      }
     }
-    ctx.translate(b.x, b.y);
-    dot(ctx, 0, 0, r, stripe ? '#ece7d0' : color);
-    ctx.clip();
-    if (stripe) {
-      ctx.save();
-      ctx.rotate(b.rotation);
-      ctx.fillStyle = color;
-      ctx.fillRect(-r, -r * .58, r * 2, r * 1.16);
-      ctx.restore();
+    return result;
+  }
+
+  function createBallPainter() {
+    const glyphSize = 32;
+    const glyphCanvas = makeTile(glyphSize);
+    const glyph = glyphCanvas.getContext('2d', {willReadFrequently: true});
+    const marks = new Map();
+    const tiles = new Map();
+    const shadow = makeTile(32);
+    const shadowCtx = shadow.getContext('2d');
+    const penumbra = shadowCtx.createRadialGradient(16, 16, 4, 16, 16, 16);
+    penumbra.addColorStop(0, '#030905c9');
+    penumbra.addColorStop(.55, '#050e098c');
+    penumbra.addColorStop(1, '#050e0900');
+    dot(shadowCtx, 16, 16, 16, penumbra);
+    let size = 0;
+    let samples = [];
+
+    function numberMask(id) {
+      if (!marks.has(id)) {
+        glyph.clearRect(0, 0, glyphSize, glyphSize);
+        glyph.font = `bold ${id < 10 ? 29 : 23}px sans-serif`;
+        glyph.textBaseline = 'middle';
+        glyph.textAlign = 'center';
+        glyph.fillText(String(id), glyphSize / 2, glyphSize / 2 + 1);
+        marks.set(id, glyph.getImageData(0, 0, glyphSize, glyphSize).data);
+      }
+      return marks.get(id);
     }
-    const light = ctx.createRadialGradient(-r * .34, -r * .41, r * .03, r * .10, r * .21, r * 1.16);
-    light.addColorStop(0, '#fffbd8a8');
-    light.addColorStop(.3, '#fffbd830');
-    light.addColorStop(.6, '#141a0b00');
-    light.addColorStop(1, '#060a06b0');
-    dot(ctx, 0, 0, r, light);
-    if (pool && b.id !== 0) {
-      dot(ctx, r * .07, r * .08, r * .45, '#f7f0db');
-      ctx.fillStyle = '#25241f';
-      ctx.font = `bold ${r * (stripe ? .60 : .73)}px sans-serif`;
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'center';
-      ctx.fillText(String(b.id), r * .07, r * .12);
+
+    function render(tile, b, spinSpeed) {
+      const pool = typeof b.id === 'number';
+      const stripe = pool && b.id > 8;
+      const ink = pool && b.id !== 0 ? numberMask(b.id) : null;
+      const rgb = Number.parseInt(COLORS[stripe ? b.id - 8 : String(b.id).split('-')[0]].slice(1), 16);
+      const red = rgb >> 16;
+      const green = rgb >> 8 & 255;
+      const blue = rgb & 255;
+      const blur = CuePhysics.clamp((spinSpeed - 33) / 165, 0, .7);
+      const [x, y, z, w] = b.orientation;
+      // Sample the visible hemisphere in table coordinates, then undo the ball rotation to read its surface.
+      const xx = 1 - 2 * (y * y + z * z), xy = 2 * (x * y + z * w), xz = 2 * (x * z - y * w);
+      const yx = 2 * (x * y - z * w), yy = 1 - 2 * (x * x + z * z), yz = 2 * (y * z + x * w);
+      const zx = 2 * (x * z + y * w), zy = 2 * (y * z - x * w), zz = 1 - 2 * (x * x + y * y);
+      const {data} = tile.pixels;
+      const edge = size / 2;
+      for (const {offset, nx, ny, nz, diffuse, highlight, alpha} of samples) {
+        const u = xx * nx + xy * ny + xz * nz;
+        const v = yx * nx + yy * ny + yz * nz;
+        const t = zx * nx + zy * ny + zz * nz;
+        const white = stripe ? CuePhysics.clamp((Math.abs(v) - .52) * edge + .5, 0, 1) * (1 - blur) + .48 * blur : 0;
+        let r = red + (240 - red) * white;
+        let g = green + (232 - green) * white;
+        let bColor = blue + (210 - blue) * white;
+        if (ink) {
+          const spot = CuePhysics.clamp((Math.abs(t) - .88) * edge + .5, 0, 1) * (1 - blur);
+          const col = Math.floor((.5 + (t < 0 ? -u : u) / .86) * glyphSize);
+          const row = Math.floor((.5 + v / .86) * glyphSize);
+          const letter = col >= 0 && col < glyphSize && row >= 0 && row < glyphSize ? ink[(row * glyphSize + col) * 4 + 3] / 255 : 0;
+          r += (246 - 198 * letter - r) * spot;
+          g += (238 - 192 * letter - g) * spot;
+          bColor += (216 - 174 * letter - bColor) * spot;
+        } else if (b.id === 0) {
+          const dot = CuePhysics.clamp((Math.max(Math.abs(u), Math.abs(v), Math.abs(t)) - .980) * size, 0, 1) * (1 - blur);
+          r += (176 - r) * dot;
+          g += (53 - g) * dot;
+          bColor += (48 - bColor) * dot;
+        } else {
+          const logo = CuePhysics.clamp((Math.abs(t) - .982) * size, 0, 1) * .47 * (1 - blur);
+          r += (236 - r) * logo;
+          g += (220 - g) * logo;
+          bColor += (192 - bColor) * logo;
+        }
+        data[offset] = r * diffuse + highlight;
+        data[offset + 1] = g * diffuse + highlight;
+        data[offset + 2] = bColor * diffuse + highlight;
+        data[offset + 3] = alpha;
+      }
+      tile.ctx.putImageData(tile.pixels, 0, 0);
+      tile.orientation = b.orientation.slice();
+      tile.spinSpeed = spinSpeed;
     }
-    ctx.restore();
+
+    function drawShadow(ctx, g, b) {
+      if (b.sunk || b.pocket >= 0 || b.z < 0) return;
+      const lift = Math.max(0, b.z - g.r);
+      const radius = g.r + Math.min(lift * .22, g.r);
+      const x = b.x + g.r * .20 + lift * .42;
+      const y = b.y + g.r * .24 + lift * .48;
+      ctx.globalAlpha = 1 / (1 + lift / g.r);
+      ctx.drawImage(shadow, x - radius, y - radius, radius * 2, radius * 2);
+      ctx.globalAlpha = 1;
+    }
+
+    function draw(ctx, g, b, pixelScale) {
+      if (b.sunk || b.z <= -g.r) return;
+      const nextSize = CuePhysics.clamp(Math.ceil(2 * g.r * pixelScale) + 2, 16, 48);
+      if (size !== nextSize) {
+        size = nextSize;
+        samples = sphereSamples(size);
+        tiles.clear();
+      }
+      let tile = tiles.get(b.id);
+      if (!tile) {
+        const canvas = makeTile(size);
+        const context = canvas.getContext('2d');
+        tile = {canvas, ctx: context, pixels: context.createImageData(size, size), orientation: []};
+        tiles.set(b.id, tile);
+      }
+      const spinSpeed = b.spinSpeed ?? Math.hypot(b.wx, b.wy, b.wz);
+      if (spinSpeed !== tile.spinSpeed || !b.orientation.every((value, i) => value === tile.orientation[i])) render(tile, b, spinSpeed);
+      const pocket = g.pockets[b.pocket];
+      const clipped = pocket || b.z < 0;
+      if (clipped) {
+        ctx.save();
+        if (pocket) {
+          ctx.beginPath();
+          ctx.arc(pocket.x, pocket.y, pocket.radius, 0, Math.PI * 2);
+          ctx.clip();
+          ctx.globalAlpha = .45 + .55 * Math.max(0, b.z / g.r);
+        }
+        if (b.z < 0) {
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, Math.sqrt(g.r * g.r - b.z * b.z), 0, Math.PI * 2);
+          ctx.clip();
+        }
+      }
+      ctx.drawImage(tile.canvas, b.x - g.r, b.y - g.r, g.r * 2, g.r * 2);
+      if (clipped) ctx.restore();
+    }
+
+    return {draw, drawShadow};
   }
 
   function drawAim(ctx, g, balls, {angle, power, side, isLegal}) {
@@ -223,6 +336,7 @@
     const layer = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     const bg = layer.getContext('2d');
+    const ballPainter = createBallPainter();
     let geometry, transform, cssWidth, cssHeight, density;
 
     function layout(g) {
@@ -263,7 +377,10 @@
         ctx.stroke();
       }
       if (aim && !balls[0].sunk) drawAim(ctx, g, balls, aim);
-      for (const b of balls) drawBall(ctx, g, b);
+      for (const b of balls) ballPainter.drawShadow(ctx, g, b);
+      const elevated = balls.some(b => !b.sunk && b.z > g.r + .01);
+      const drawOrder = elevated ? balls.slice().sort((a, b) => a.z - b.z) : balls;
+      for (const b of drawOrder) ballPainter.draw(ctx, g, b, density * transform.scale);
     }
 
     function point(event, g) {
