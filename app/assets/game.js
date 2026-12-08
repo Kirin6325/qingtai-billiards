@@ -694,9 +694,20 @@
     showStatus();
   }
 
+  function lockHome(locked) {
+    $('entry').inert = locked;
+    $('entry').style.pointerEvents = locked ? 'none' : '';
+  }
+
   $('room-open').onclick = openMenu;
   $('update-open').onclick = () => native?.openUpdates();
   window.cueReportUpdateHome = () => native?.setUpdateHome?.(screen === 'home');
+  window.cueLockHomeForUpdate = () => {
+    if (screen !== 'home' || room.open) return false;
+    lockHome(true);
+    return true;
+  };
+  window.cueUnlockHomeForUpdate = () => lockHome(false);
   window.cueUpdateBadge = (installed, available, ready) => {
     const button = $('update-open');
     button.hidden = typeof native?.openUpdates !== 'function';
@@ -938,4 +949,9 @@
   window.addEventListener('resize', () => { dirty = true; });
   requestAnimationFrame(chartFrame);
   if (browserGuest) joinBrowser();
+  if (native?.contentReady) {
+    if (location.pathname.startsWith('/trial/')) lockHome(true);
+    window.cueReportContentReady = () => native.contentReady(location.href);
+    window.cueReportContentReady();
+  }
 })();

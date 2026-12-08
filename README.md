@@ -4,7 +4,9 @@
 
 ## 安装和更新
 
-从 [Gitee 发行版](https://gitee.com/gsn6325/qingtai-billiards/releases/latest) 或 [GitHub Releases](https://github.com/Kirin6325/qingtai-billiards/releases/latest) 下载 `Qingtai-版本号.apk`。安装后可以在游戏首页右上角检查更新，或开启「发现新版时自动下载」。游戏优先从 Gitee 检查和下载，失败时会尝试 GitHub。自动发现新版时会在首页显示中文更新日志，点「更新」后按 Android 的系统提示完成安装。 [更新日志](CHANGELOG.md)
+从 [Gitee 发行版](https://gitee.com/gsn6325/qingtai-billiards/releases/latest) 或 [GitHub Releases](https://github.com/Kirin6325/qingtai-billiards/releases/latest) 下载 `Qingtai-版本号.apk`。从 APK 0.7.0 开始，打开青台会自动检查并应用已签名的游戏内容更新。对局中下载的资源会等回到首页再生效。没有网络或新资源启动失败时，仍可使用本地可用版本。
+
+安卓原生功能有新版本时，首页的「软件更新」仍会显示中文更新日志。点「更新」后按 Android 的系统提示完成安装，也可设置自动下载新版 APK。两个更新渠道都优先使用 Gitee，GitHub 提供备用下载。 [更新日志](CHANGELOG.md)
 
 游戏和局域网房间可以离线使用。联机时两台设备连同一个 Wi‑Fi 或热点。房主选「创建房间」并告诉同学屏幕上的 6 位房间号，同学选「加入房间」，从搜索结果里选中对应房间并确认。网络限制自动搜索时，可以手动输入房主 IP 和房间号，也可以用浏览器打开房主分享的加入地址。
 
@@ -14,4 +16,10 @@
 
 运行 `node --test tests/billiards.test.cjs` 可检查球体碰撞、袋口、加塞反弹和斯诺克判罚。
 
-发布新版时，递增 `app/AndroidManifest.xml` 中的 `versionCode`，更新 `versionName`，然后沿用同一枚签名密钥打包。在 `CHANGELOG.md` 中补充中文更新说明，再把本次条目放在 GitHub 正式 Release 的 `## 更新日志` 下。标签使用 `v版本号`，附件使用 `Qingtai-版本号.apk`。`Sync Gitee` 工作流会同步 `main`、标签、发布说明和已签名 APK。需要补发某个版本时，可以在 Actions 手动运行该工作流并填写版本标签。发布权限使用仓库机密 `GITEE_TOKEN`。
+### 游戏内容更新
+
+只有 `app/assets` 里的游戏 HTML、CSS 或 JavaScript 变化时，优先发布热更新。选择高于当前游戏版本的版本号，整理中文更新日志，然后运行 `python scripts/build-hot-update.py --version <游戏版本> --notes-file <更新说明>`。脚本会比对当前 APK 标签，发现原生代码或打包配置也变化时会停止。用 `--key` 指定本机的热更新私钥，或者使用 `%LOCALAPPDATA%\CueRoomBuild\release-keys\qingtai-content-rsa.pem`。提交 `updates/latest.qtp` 和对应源码到 GitHub `main` 后，现有工作流会将它们同步到 Gitee。热更新不需要创建 GitHub Release。
+
+### APK 更新
+
+修改安卓原生代码、Manifest、原生局域网功能或热更新加载协议时，递增 `app/AndroidManifest.xml` 中的 `versionCode`，让 `versionName` 高于当前已发布的游戏版本，再沿用同一枚 APK 签名密钥打包。在 `CHANGELOG.md` 中补充中文更新说明，把本次条目放在 GitHub 正式 Release 的 `## 更新日志` 下。标签使用 `v版本号`，附件使用 `Qingtai-版本号.apk`。`Sync Gitee` 工作流会同步 `main`、标签、发布说明和已签名 APK。需要补发某个版本时，可以在 Actions 手动运行该工作流并填写版本标签。发布权限使用仓库机密 `GITEE_TOKEN`。

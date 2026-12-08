@@ -65,6 +65,7 @@ final class InAppUpdater {
     }
 
     String installedVersion() { return installed.versionName; }
+    int installedCode() { return installed.versionCode; }
 
     void onForeground() {
         long now = System.currentTimeMillis();
@@ -84,7 +85,9 @@ final class InAppUpdater {
         scroll.addView(body);
 
         TextView version = new TextView(activity);
-        version.setText("当前版本  v" + installedVersion());
+        String gameVersion = activity.gameVersion();
+        version.setText(gameVersion.equals(installedVersion()) ? "当前版本  v" + gameVersion
+            : "游戏 v" + gameVersion + " · APK v" + installedVersion());
         body.addView(version);
         statusView = new TextView(activity);
         statusView.setPadding(0, inset / 3, 0, inset / 3);
@@ -94,14 +97,17 @@ final class InAppUpdater {
         notesView.setPadding(0, 0, 0, inset / 2);
         body.addView(notesView);
         Switch autoDownload = new Switch(activity);
-        autoDownload.setText("发现新版时自动下载");
+        autoDownload.setText("自动下载新版 APK");
         autoDownload.setChecked(settings.getBoolean(AUTO_DOWNLOAD, false));
         autoDownload.setOnCheckedChangeListener((view, enabled) -> {
             settings.edit().putBoolean(AUTO_DOWNLOAD, enabled).apply();
             if (enabled && candidate != null && !ready && !busy) download(false);
         });
         body.addView(autoDownload);
-        checkButton = button(body, "检查更新", view -> check(false));
+        checkButton = button(body, "检查更新", view -> {
+            activity.checkGameUpdates();
+            check(false);
+        });
         installButton = button(body, "下载并安装", view -> requestInstall());
         button(body, "在浏览器打开 Gitee 发布页", view -> openReleasePage(ReleaseUpdates.Source.GITEE));
         button(body, "在浏览器打开 GitHub 发布页", view -> openReleasePage(ReleaseUpdates.Source.GITHUB));
@@ -311,14 +317,15 @@ final class InAppUpdater {
     }
 
     void refreshBadge() {
-        activity.showUpdateBadge(installedVersion(), candidate == null ? "" : candidate.version, ready && cached.isFile());
+        activity.showUpdateBadge(candidate == null ? "" : candidate.version, ready && cached.isFile());
     }
 
     private void refresh() {
         if (dialog != null) {
             statusView.setText(status);
-            notesView.setVisibility(candidate == null ? View.GONE : View.VISIBLE);
-            if (candidate != null) notesView.setText(notesText());
+            String notes = candidate == null ? activity.gameUpdateNotes() : notesText();
+            notesView.setVisibility(notes.isEmpty() ? View.GONE : View.VISIBLE);
+            notesView.setText(notes);
             checkButton.setEnabled(!busy);
             installButton.setVisibility(candidate == null ? View.GONE : View.VISIBLE);
             installButton.setEnabled(!busy);

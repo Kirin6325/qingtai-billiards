@@ -60,6 +60,17 @@ final class ReleaseUpdates {
         }
     }
 
+    byte[] gamePack(Source source) throws IOException {
+        String root = source == Source.GITEE ? source.webRoot + '/' + source.repository + "/raw/main/"
+            : "https://raw.githubusercontent.com/" + source.repository + "/main/";
+        HttpsURLConnection connection = open(source, new URL(root + "updates/latest.qtp"), "application/octet-stream", true);
+        try (InputStream input = connection.getInputStream()) {
+            return HotBundle.read(input, HotBundle.MAX_BYTES);
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     Candidate latest(Source source, String installedVersion) throws IOException, JSONException {
         String accept = source == Source.GITHUB ? "application/vnd.github+json" : "application/json";
         HttpsURLConnection connection = open(source, new URL(source.apiRoot + "/repos/" + source.repository + "/releases/latest"), accept, false);
@@ -217,9 +228,11 @@ final class ReleaseUpdates {
     }
 
     private static boolean allowedHost(Source source, String host, boolean download) {
-        if (source == Source.GITEE) return "gitee.com".equals(host) || download && "foruda.gitee.com".equals(host);
+        if (source == Source.GITEE) return "gitee.com".equals(host) || download && ("foruda.gitee.com".equals(host)
+            || "raw.giteeusercontent.com".equals(host));
         return "api.github.com".equals(host) || download && ("github.com".equals(host) || "release-assets.githubusercontent.com".equals(host)
-            || "objects.githubusercontent.com".equals(host) || "github-releases.githubusercontent.com".equals(host));
+            || "objects.githubusercontent.com".equals(host) || "github-releases.githubusercontent.com".equals(host)
+            || "raw.githubusercontent.com".equals(host));
     }
 
     private static long copy(InputStream input, OutputStream output, long limit, MessageDigest digest) throws IOException {

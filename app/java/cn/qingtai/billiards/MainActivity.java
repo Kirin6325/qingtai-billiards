@@ -45,12 +45,15 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    private static final String LOCAL_PAGE = "file:///android_asset/index.html";
-    private static final String ASSET_ROOT = "file:///android_asset/";
+    private static final String LOCAL_HOST = "appassets.androidplatform.net";
     private static final String BRIDGE = "CueAndroid";
     private static final int BACKGROUND = Color.rgb(16, 26, 22);
     private WebView web;
     private InAppUpdater updater;
+    private HotUpdates hotUpdates;
+    private volatile LocalGame localGame;
+    private int pageNumber;
+    private boolean preparingHotUpdate;
     private final ExecutorService scans = Executors.newSingleThreadExecutor();
     private final AtomicBoolean scanning = new AtomicBoolean();
     private final SecureRandom random = new SecureRandom();
@@ -66,6 +69,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         updater = new InAppUpdater(this);
+        hotUpdates = new HotUpdates(this, updater.installedCode(), updater.installedVersion());
         configureWindow();
         web = new WebView(this);
         web.setBackgroundColor(BACKGROUND);
@@ -86,25 +90,43 @@ public final class MainActivity extends Activity {
             }
 
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                return allowed(request.getUrl()) ? null : new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+                Uri url = request.getUrl();
+                String remote = guestHost;
+                if (remote != null && allowedGuest(url, remote)) return null;
+                LocalGame game = localGame;
+                String asset = remote == null && game != null ? game.filename(url) : null;
+                if (asset != null && "GET".equals(request.getMethod())) {
+                    try {
+                        String mime = asset.endsWith(".js") ? "application/javascript" : asset.endsWith(".css") ? "text/css" : "text/html";
+                        return new WebResourceResponse(mime, "UTF-8", 200, "OK", Collections.singletonMap("Content-Security-Policy",
+                            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'"),
+                            game.asset(asset));
+                    } catch (IOException unavailable) {
+                        // A missing file also prevents the new bundle from reporting a healthy start.
+                    }
+                }
+                return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
             }
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (guestHost != null && request.isForMainFrame()) {
                     Toast.makeText(MainActivity.this, "连不上房主。请确认双方连接同一个局域网，再重新搜索。", Toast.LENGTH_LONG).show();
                     loadLocal();
+                } else if (request.isForMainFrame() && viewingLocalPage() && localGame.page.equals(request.getUrl().toString())) {
+                    rollbackHotUpdate();
                 }
             }
 
             @Override public void onPageFinished(WebView view, String url) {
                 if (allowed(Uri.parse(url))) applySafeArea();
-                if (LOCAL_PAGE.equals(url)) {
+                if (viewingLocalPage() && localGame.page.equals(url)) {
                     if (returnToRooms) {
                         returnToRooms = false;
                         view.evaluateJavascript("window.cueOpenLanJoin && window.cueOpenLanJoin()", null);
                     }
                     updater.refreshBadge();
-                    view.evaluateJavascript("window.cueReportUpdateHome && window.cueReportUpdateHome()", null);
+                    view.evaluateJavascript("window.cueReportUpdateHome && window.cueReportUpdateHome();"
+                        + "window.cueReportContentReady && window.cueReportContentReady()", null);
                 }
             }
         });
@@ -177,18 +199,88 @@ public final class MainActivity extends Activity {
 
     private boolean allowed(Uri url) {
         String remoteHost = guestHost;
-        if (remoteHost == null) return url.toString().startsWith(ASSET_ROOT);
-        return "http".equals(url.getScheme()) && remoteHost.equals(url.getHost()) && url.getPort() == RoomServer.PORT;
+        LocalGame game = localGame;
+        return remoteHost == null ? game != null && game.filename(url) != null : allowedGuest(url, remoteHost);
+    }
+
+    private static boolean allowedGuest(Uri url, String host) {
+        return "http".equals(url.getScheme()) && host.equals(url.getHost()) && url.getPort() == RoomServer.PORT && url.getUserInfo() == null;
+    }
+
+    private boolean viewingLocalPage() {
+        return guestHost == null && localGame != null && localGame.page.equals(web.getUrl());
     }
 
     private void loadLocal() {
         returnToRooms = guestHost != null;
         guestHost = null;
         updateHome = false;
-        web.getSettings().setBlockNetworkLoads(true);
+        LocalGame game = new LocalGame(hotUpdates.active(), hotUpdates.testing());
+        localGame = game;
+        // All requests outside the current local game or selected LAN host are intercepted.
+        web.getSettings().setBlockNetworkLoads(false);
         web.addJavascriptInterface(new Bridge(), BRIDGE);
-        web.loadUrl(LOCAL_PAGE);
+        web.loadUrl(game.page);
+        if (hotUpdates.testing()) web.postDelayed(() -> {
+            if (!isDestroyed() && localGame == game) rollbackHotUpdate();
+        }, 9000);
     }
+
+    private final class LocalGame {
+        final HotBundle pack;
+        final String directory;
+        final String page;
+
+        LocalGame(HotBundle pack, boolean trial) {
+            this.pack = pack;
+            directory = (trial ? "/trial/" : "/game/") + (++pageNumber) + "/";
+            page = "https://" + LOCAL_HOST + directory + "index.html";
+        }
+
+        String filename(Uri url) {
+            String path = url.getPath();
+            if (!"https".equals(url.getScheme()) || !LOCAL_HOST.equals(url.getHost()) || url.getPort() != -1 || url.getUserInfo() != null
+                || url.getEncodedQuery() != null || path == null || !path.startsWith(directory)) return null;
+            String file = path.substring(directory.length());
+            return HotBundle.isGameAsset(file) ? file : null;
+        }
+
+        InputStream asset(String name) throws IOException { return pack == null ? getAssets().open(name) : pack.asset(name); }
+    }
+
+    void maybeApplyHotUpdate() {
+        if (preparingHotUpdate || !hotUpdates.hasPending() || !canShowUpdatePrompt() || room != null) return;
+        preparingHotUpdate = true;
+        LocalGame current = localGame;
+        web.evaluateJavascript("Boolean(window.cueLockHomeForUpdate && window.cueLockHomeForUpdate())", locked -> {
+            preparingHotUpdate = false;
+            if (!"true".equals(locked) || isDestroyed() || current != localGame || !viewingLocalPage()) return;
+            if (canShowUpdatePrompt() && room == null && hotUpdates.beginTrial()) loadLocal();
+            else unlockHome();
+        });
+    }
+
+    private void unlockHome() {
+        web.evaluateJavascript("window.cueUnlockHomeForUpdate && window.cueUnlockHomeForUpdate()", null);
+    }
+
+    private void rollbackHotUpdate() {
+        if (!hotUpdates.testing()) return;
+        hotUpdates.abandonTrial();
+        loadLocal();
+    }
+
+    String gameVersion() {
+        HotBundle pack = hotUpdates.active();
+        return pack == null ? updater.installedVersion() : pack.version;
+    }
+
+    String gameUpdateNotes() {
+        HotBundle pack = hotUpdates.active();
+        return pack == null ? "" : pack.notes;
+    }
+
+    void checkGameUpdates() { hotUpdates.check(true); }
 
     private void hideSystemBars() {
         if (Build.VERSION.SDK_INT >= 30) {
@@ -209,6 +301,7 @@ public final class MainActivity extends Activity {
         if (focused) {
             hideSystemBars();
             if (updater != null) updater.maybeShowPrompt();
+            if (hotUpdates != null) maybeApplyHotUpdate();
         }
     }
 
@@ -217,6 +310,7 @@ public final class MainActivity extends Activity {
         foreground = true;
         hideSystemBars();
         updater.onForeground();
+        hotUpdates.check(false);
     }
 
     @Override protected void onPause() {
@@ -227,7 +321,7 @@ public final class MainActivity extends Activity {
     boolean isUpdateForeground() { return foreground && guestHost == null && !isFinishing() && !isDestroyed(); }
 
     boolean canShowUpdatePrompt() {
-        return isUpdateForeground() && updateHome && hasWindowFocus() && LOCAL_PAGE.equals(web.getUrl());
+        return isUpdateForeground() && updateHome && hasWindowFocus() && viewingLocalPage() && !hotUpdates.testing();
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -247,6 +341,7 @@ public final class MainActivity extends Activity {
         stopRoom();
         scans.shutdownNow();
         updater.close();
+        hotUpdates.close();
         web.destroy();
         super.onDestroy();
     }
@@ -266,20 +361,22 @@ public final class MainActivity extends Activity {
         }
     }
 
-    void showUpdateBadge(String installed, String available, boolean ready) {
-        if (guestHost == null && LOCAL_PAGE.equals(web.getUrl()) && !isFinishing() && !isDestroyed()) {
-            web.evaluateJavascript("window.cueUpdateBadge && window.cueUpdateBadge(" + JSONObject.quote(installed) + ","
+    void showUpdateBadge(String available, boolean ready) {
+        if (viewingLocalPage() && !isFinishing() && !isDestroyed()) {
+            web.evaluateJavascript("window.cueUpdateBadge && window.cueUpdateBadge(" + JSONObject.quote(gameVersion()) + ","
                 + JSONObject.quote(available) + "," + ready + ")", null);
         }
     }
 
     private void startRoom(String mode) {
+        if (!viewingLocalPage() || hotUpdates.testing()) return;
+        LocalGame game = localGame;
         stopRoom();
         int version = roomVersion;
         String code = Integer.toString(100000 + random.nextInt(900000));
         try {
             RoomServer hosting = new RoomServer(RoomServer.PORT, code, new RoomServer.Listener() {
-                @Override public InputStream asset(String name) throws IOException { return getAssets().open(name); }
+                @Override public InputStream asset(String name) throws IOException { return game.asset(name); }
 
                 @Override public void event(String type, String value) {
                     runOnUiThread(() -> {
@@ -325,15 +422,34 @@ public final class MainActivity extends Activity {
     public final class Bridge {
         @JavascriptInterface public void setUpdateHome(boolean atHome) {
             runOnUiThread(() -> {
-                if (guestHost != null || !LOCAL_PAGE.equals(web.getUrl()) || isDestroyed()) return;
+                if (!viewingLocalPage() || isDestroyed()) return;
                 updateHome = atHome;
-                if (atHome) updater.maybeShowPrompt();
+                if (atHome) {
+                    updater.maybeShowPrompt();
+                    maybeApplyHotUpdate();
+                }
+            });
+        }
+
+        @JavascriptInterface public void contentReady(String url) {
+            runOnUiThread(() -> {
+                if (isDestroyed() || !viewingLocalPage() || !localGame.page.equals(url) || !hotUpdates.testing()) return;
+                HotBundle installed = hotUpdates.active();
+                if (!hotUpdates.finishTrial()) {
+                    rollbackHotUpdate();
+                    return;
+                }
+                unlockHome();
+                updater.refreshBadge();
+                String notes = installed.notes.split("\n", 2)[0];
+                Toast.makeText(MainActivity.this, "已自动更新游戏 v" + installed.version + (notes.isEmpty() ? "" : " · " + notes),
+                    Toast.LENGTH_LONG).show();
             });
         }
 
         @JavascriptInterface public void openUpdates() {
             runOnUiThread(() -> {
-                if (guestHost == null && LOCAL_PAGE.equals(web.getUrl()) && !isFinishing() && !isDestroyed()) updater.show();
+                if (viewingLocalPage() && !isFinishing() && !isDestroyed() && !hotUpdates.testing()) updater.show();
             });
         }
 
