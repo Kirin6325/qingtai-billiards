@@ -18,7 +18,7 @@
   const shotDuration = 30_000;
   const aimInterval = 70;
   const fullCircle = 2 * Math.PI;
-  const increment = .05 * Math.PI / 180;
+  const increment = .01 * Math.PI / 180;
   const dragThreshold = 6;
   const dragSensitivity = .35 * Math.PI / 180;
   let mode = 'pool';
@@ -160,7 +160,7 @@
       player.classList.toggle('active', !practice && (rules.winner ?? rules.turn) === i);
       const group = rules.groups[i];
       $(`score-${i}`).textContent = practice ? '–' : mode === 'snooker' ? rules.score[i]
-        : group ? `${R.groupNames[group]} ${7 - R.countGroup(balls, group)}/7` : '未分组';
+        : group ? `${R.groupNames[group]} ${7 - R.countGroup(balls, group)}/7` : '';
     }
     showBallLists(practice);
     const activeRoom = networkSession();

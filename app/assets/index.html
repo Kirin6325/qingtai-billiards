@@ -70,35 +70,34 @@
     </section>
   </section>
   <main class="game" id="game" hidden>
-    <header class="topbar">
-      <div class="brand"><span class="brand-ball" aria-hidden="true">8</span><strong id="match-mode">中式八球</strong></div>
-      <div class="shot-clock" id="shot-clock" hidden><span id="clock-label">出杆倒计时</span><output id="clock-value" aria-live="off">30</output><span>秒</span></div>
+    <header class="topbar" aria-label="对局状态栏">
+      <div class="match-summary"><span id="match-mode">中式八球</span><strong id="turn">自由练习</strong></div>
+      <p class="match-notice" id="notice" role="status">拖动台面改变瞄准方向</p>
       <div class="top-actions">
+        <div class="shot-clock" id="shot-clock" hidden><span id="clock-label" class="visually-hidden">出杆倒计时</span><output id="clock-value" aria-labelledby="clock-label" aria-live="off">30</output><span>秒</span></div>
         <button class="emergency-button" id="emergency" type="button" aria-pressed="false" hidden>老师来了</button>
         <button class="room-button" id="room-open" type="button">暂停</button>
       </div>
-    </header>
-    <section class="table-panel" aria-label="球台与比分">
-      <div class="scoreboard">
+      <div class="scoreboard" aria-label="玩家比分与剩余球">
         <div class="player" id="player-0"><div class="player-line"><span>玩家 1</span><b id="score-0">–</b></div><div class="ball-list" id="balls-0" aria-label="玩家 1 剩余球"></div></div>
-        <div class="status"><strong id="turn">自由练习</strong><span id="notice" role="status">拖动台面改变瞄准方向</span></div>
-        <div class="player" id="player-1"><div class="player-line"><b id="score-1">–</b><span>玩家 2</span></div><div class="ball-list" id="balls-1" aria-label="玩家 2 剩余球"></div></div>
+        <div class="shared-balls" id="shared-balls"></div>
+        <div class="player" id="player-1"><div class="player-line"><span>玩家 2</span><b id="score-1">–</b></div><div class="ball-list" id="balls-1" aria-label="玩家 2 剩余球"></div></div>
       </div>
-      <div class="shared-balls" id="shared-balls"></div>
-      <div class="table-stage"><canvas id="table" aria-label="俯视球台。单击空白处瞄准，滑动旋转球杆"></canvas></div>
-      <div class="table-footer" id="spec"></div>
+    </header>
+    <section class="table-stage" aria-label="球台">
+      <canvas id="table" aria-label="俯视球台。单击空白处瞄准，滑动旋转球杆"></canvas>
     </section>
     <aside class="controls" aria-label="击球控制">
       <div class="aim-section">
         <div class="panel-label"><span>瞄准微调</span><output id="angle">0.00°</output></div>
         <div class="wheel-controls">
-          <button type="button" id="aim-left" aria-label="逆时针微调 0.05 度">−</button>
-          <div class="wheel" id="wheel" tabindex="0" role="slider" aria-label="瞄准微调滚轮" aria-description="左右拖动，或用方向键微调" aria-valuemin="0" aria-valuemax="360" aria-valuenow="0" aria-valuetext="0.00 度">
+          <button type="button" id="aim-left" aria-label="逆时针微调 0.01 度">−</button>
+          <div class="wheel" id="wheel" tabindex="0" role="slider" aria-label="瞄准微调滚轮" aria-description="左右拖动，或用方向键微调，每格 0.01 度" aria-valuemin="0" aria-valuemax="360" aria-valuenow="0" aria-valuetext="0.00 度">
             <div class="wheel-ridges"></div><div class="wheel-marker"></div>
           </div>
-          <button type="button" id="aim-right" aria-label="顺时针微调 0.05 度">+</button>
+          <button type="button" id="aim-right" aria-label="顺时针微调 0.01 度">+</button>
         </div>
-        <p class="hint">滑动滚轮 · 每格 0.05°</p>
+        <p class="hint">滑动滚轮 · 每格 0.01°</p>
       </div>
       <div class="spin-section">
         <div class="panel-label"><span>白球击点</span><button id="center-hit" class="small" type="button">回中</button></div>
@@ -113,6 +112,7 @@
   </main>
   <dialog id="room" aria-labelledby="room-title">
     <form method="dialog" class="room-title"><h2 id="room-title">暂停菜单</h2><button aria-label="关闭" value="close">×</button></form>
+    <p id="spec" class="table-spec"></p>
     <div id="room-invite" class="room-invite" hidden><span>房间号</span><strong id="room-code"></strong></div>
     <p id="room-info" class="room-info" hidden></p>
     <div class="room-actions"><button id="continue" type="button">返回球台</button><button id="copy-link" type="button" hidden>复制房间地址</button><button id="disconnect" type="button">退出房间</button></div>
