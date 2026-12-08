@@ -86,7 +86,7 @@ input:focus-visible,
 .topbar {
   grid-column: 1/-1;
   display: grid;
-  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   grid-template-areas: 'match notice actions' 'scores scores actions';
   align-items: center;
   gap: 0 7px;
@@ -253,6 +253,7 @@ input:focus-visible,
   grid-template-areas: 'player-one shared player-two';
   align-items: center;
   gap: 1px 6px;
+  min-width: 0;
 }
 .scoreboard[data-reversed="true"] { grid-template-areas: 'player-two shared player-one'; }
 .player {
@@ -822,6 +823,9 @@ dialog::backdrop {
   .top-actions button {
     padding-inline: 7px;
   }
+}
+@media (max-width: 580px) {
+  .topbar { grid-template-columns: max-content minmax(0, 1fr) max-content; }
 }
 @media (max-width: 520px) and (orientation: portrait) {
   .topbar {
