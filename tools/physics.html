@@ -130,7 +130,7 @@
     function start() {
       if (shot) return;
       const [a, p, s, t] = args();
-      preview = P.preview(g, balls, a, s, t, p);
+      preview = P.preview(g, balls, a, s, t, p, $('layout').selectedIndex === 2);
       shot = {
         first: null,
         potted: [],
@@ -140,7 +140,7 @@
           if (events.length > 60) events.shift();
         }
       };
-      P.strike(g, balls[0], a, p, s, t);
+      P.strike(g, balls[0], a, p, s, t, $('layout').selectedIndex === 2);
     }
     function step() {
       if (done) return;

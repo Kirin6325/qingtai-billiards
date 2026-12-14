@@ -24,7 +24,7 @@ test('120 full-power breaks with varying side and top spin stay bounded', () => 
           if (e.before) energy = Math.max(energy, e.energy - e.before.energy);
         }
       };
-      P.strike(g, cue, a + 0.04 * Math.sin(i), 1, 0.5 * Math.cos(i), 0.56 * Math.sin(i));
+      P.strike(g, cue, a + 0.04 * Math.sin(i), 1, 0.5 * Math.cos(i), 0.56 * Math.sin(i), true);
       let j = 0;
       while (j++ < 5400 && P.step(g, bs, st) && !st.degenerate) {
         for (let k = 0; k < bs.length; k++)
@@ -46,4 +46,42 @@ test('120 full-power breaks with varying side and top spin stay bounded', () => 
   assert.equal(stalls + off + bad, 0);
   assert.ok(maxOverlap < 0.01);
   assert.ok(energy < 1e-9);
+});
+
+test('centered and near-centered full breaks distribute the impulse through the pack', () => {
+  const g = P.tableGeometry('pool');
+  for (const offset of [0, -0.001, 0.001, -0.004, 0.004]) {
+    const balls = P.rack(g),
+      start = P.rack(g);
+    const shot = { first: null, potted: [], offTable: [] };
+    P.strike(g, balls[0], Math.PI + offset, 1, 0, 0, true);
+    const incident = balls[0].vx;
+    let sampled = false;
+    shot.observe = (e) => {
+      if (sampled || e.type !== 'ball') return;
+      sampled = true;
+      assert.ok(e.energy <= e.before.energy);
+      assert.ok(Math.abs(balls.reduce((sum, b) => sum + b.vx, 0) - e.before.speed[0]) < 1e-6);
+    };
+    let tick = 0;
+    while (tick++ < 5400 && P.step(g, balls, shot));
+    assert.ok(tick < 5400 && !shot.degenerate && sampled && incident < -8000);
+    assert.equal(shot.first, 1);
+    assert.equal(shot.offTable.length, 0);
+    const spread = balls.filter((b, i) => i > 0 && Math.hypot(b.x - start[i].x, b.y - start[i].y) > 200);
+    assert.ok(spread.length >= 10, 'Only ' + spread.length + ' balls spread at ' + offset);
+  }
+});
+test('break power does not alter regular shots or snooker', () => {
+  for (const mode of ['pool', 'snooker']) {
+    const g = P.tableGeometry(mode);
+    for (const power of [0.01, 0.45, 0.7, 0.9, 1]) {
+      const a = P.rack(g)[0],
+        b = P.rack(g)[0];
+      P.strike(g, a, 0, power, 0, 0, false);
+      P.strike(g, b, 0, power, 0, 0, true);
+      assert.equal(a.vx, 100 + 5250 * Math.pow(power, 1.35));
+      if (mode === 'snooker' || power <= 0.7) assert.deepEqual(a, b);
+    }
+  }
 });

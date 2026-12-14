@@ -278,8 +278,8 @@
     const pool = g.mode === 'pool';
     const balls = [startingCue(g)];
     const order = [1, 10, 5, 12, 8, 3, 14, 7, 9, 6, 4, 2, 11, 15, 13];
-    const distance = 2 * g.r + 0.25;
-    const head = pool ? g.w / 4 : g.w / 4 - distance - 0.5;
+    const distance = 2 * g.r;
+    const head = pool ? g.w / 4 : g.w / 4 - distance - 0.75;
     let index = 0;
     for (let row = 0; row < 5; row++) {
       for (let column = 0; column <= row; column++) {
@@ -381,11 +381,12 @@
     return angle - Math.atan2(2.5 * side * face, 1 + g.mass / 0.003 + 2.5 * face * face);
   }
 
-  function strike(g, cue, angle, power, side, top) {
+  function strike(g, cue, angle, power, side, top, opening = false) {
     const scale = Math.max(1, Math.hypot(side, top) / MAX_SPIN);
     side /= scale;
     top /= scale;
-    const speed = 100 + 5250 * Math.pow(power, 1.35);
+    const breakPower = opening && g.mode === 'pool' ? Math.max(0, (power - 0.7) / 0.3) : 0;
+    const speed = 100 + 5250 * Math.pow(power, 1.35) + 3650 * breakPower ** 2;
     const adjustedAngle = launchAngle(g, angle, side);
     cue.vx = Math.cos(adjustedAngle) * speed;
     cue.vy = Math.sin(adjustedAngle) * speed;
@@ -531,7 +532,11 @@
   // Search the *interior* minimum as well as the endpoint: a thin cut may
   // enter and leave the contact shell in a single slice. The local interval
   // is bounded by motion transitions. Long previews are straight monotone runs.
-  function entry(gap, duration, closing) {
+  function entry(distance, duration, closing, pair = false) {
+    // For a separating pair with residual compression, search for the
+    // next return to its current radius even if it never fully clears.
+    const residual = pair ? Math.min(0, distance(0)) : 0;
+    const gap = residual < 0 ? (t) => distance(t) - residual : distance;
     const f0 = gap(0);
     if (f0 <= 1e-8 && closing > 1e-7) return 0;
     let lo = 0,
@@ -619,7 +624,8 @@
         const t = entry(
           (t) => pos(x, vx, ax, t) ** 2 + pos(y, vy, ay, t) ** 2 + pos(z, vz, az, t) ** 2 - d * d,
           limit,
-          approach / d
+          approach / d,
+          true
         );
         if (t <= limit) offer(t, 'ball', a, b, [pos(x, vx, ax, t), pos(y, vy, ay, t), pos(z, vz, az, t)]);
       }
@@ -686,6 +692,63 @@
     return best;
   }
 
+  // Local Hertz contact model for a packed group. Integrate virtual contact
+  // compression at fixed normals; centers stay at the CCD event positions.
+  // Force per unit mass is k * compression^(3/2). On unloading, retain e²
+  // of the work. All edges read the same velocities before applying impulses.
+  function compressCluster(g, contacts) {
+    const r = g.r;
+    const stiffness = 8e7 * Math.sqrt(r / 28.575) * (0.17 / g.mass);
+    const maxSpeed = Math.max(...contacts.map((c) => c.goal)) / BALL_RESTITUTION;
+    const dt = 0.000002 * Math.pow(5000 / maxSpeed, 0.2);
+    for (const c of contacts) c.depth = 0;
+    for (let k = 0; k < 900; k++) {
+      let loaded = false;
+      for (const c of contacts) {
+        const { a, b, x, y, z } = c;
+        const vx = a.vx - b.vx,
+          vy = a.vy - b.vy,
+          vz = a.vz - b.vz;
+        const closing = vx * x + vy * y + vz * z;
+        c.depth += closing * dt;
+        if (c.depth <= 0) continue;
+        loaded = true;
+        const normal = dt * stiffness * c.depth ** 1.5 * (closing > 0 ? 1 : BALL_RESTITUTION ** 2);
+        c.n += normal;
+        const wx = (a.wx + b.wx) * r,
+          wy = (a.wy + b.wy) * r,
+          wz = (a.wz + b.wz) * r;
+        const tx = vx - closing * x + wy * z - wz * y;
+        const ty = vy - closing * y + wz * x - wx * z;
+        const tz = vz - closing * z + wx * y - wy * x;
+        const slip = Math.hypot(tx, ty, tz);
+        const friction = slip ? Math.min(1 / 7, (BALL_FRICTION * normal) / slip) : 0;
+        c.u = x * normal + tx * friction;
+        c.v = y * normal + ty * friction;
+        c.w = z * normal + tz * friction;
+      }
+      if (!loaded) break;
+      for (const { a, b, x, y, z, u, v, w, depth } of contacts) {
+        if (depth <= 0) continue;
+        a.vx -= u;
+        a.vy -= v;
+        a.vz -= w;
+        b.vx += u;
+        b.vy += v;
+        b.vz += w;
+        const dwx = ((z * v - y * w) * 2.5) / r,
+          dwy = ((x * w - z * u) * 2.5) / r,
+          dwz = ((y * u - x * v) * 2.5) / r;
+        a.wx += dwx;
+        a.wy += dwy;
+        a.wz += dwz;
+        b.wx += dwx;
+        b.wy += dwy;
+        b.wz += dwz;
+      }
+    }
+  }
+
   // A split hit must not depend on the order in which balls were racked.
   // Solve the connected set of closing sphere contacts at the same TOI with
   // accumulated normal impulses and tangential impulses on the Coulomb disk.
@@ -705,54 +768,58 @@
         y /= d;
         z /= d;
         const closing = (a.vx - b.vx) * x + (a.vy - b.vy) * y + (a.vz - b.vz) * z;
-        if (closing <= 1e-7) continue;
+        if (closing < -1e-7) continue;
         active.add(b);
         contacts.push({ a, b, x, y, z, goal: BALL_RESTITUTION * closing, n: 0, u: 0, v: 0, w: 0 });
       }
     if (contacts.length < 2) return false;
     const total = () => Array.from(active).reduce((sum, b) => sum + energy(g, b), 0);
     const initial = shot.observe && total();
-    for (let k = 0; k < 48; k++) {
-      let residual = 0;
-      for (const c of contacts) {
-        const { a, b, x, y, z } = c;
-        const wx = (a.wx + b.wx) * r,
-          wy = (a.wy + b.wy) * r,
-          wz = (a.wz + b.wz) * r;
-        const vx = b.vx - a.vx - wy * z + wz * y,
-          vy = b.vy - a.vy - wz * x + wx * z,
-          vz = b.vz - a.vz - wx * y + wy * x;
-        const vn = x * vx + y * vy + z * vz;
-        const n = Math.max(0, c.n + (c.goal - vn) / 2);
-        let u = c.u - (vx - vn * x) / 7,
-          v = c.v - (vy - vn * y) / 7,
-          w = c.w - (vz - vn * z) / 7;
-        const scale = Math.min(1, (BALL_FRICTION * n) / (Math.hypot(u, v, w) || 1));
-        u *= scale;
-        v *= scale;
-        w *= scale;
-        const ix = (n - c.n) * x + u - c.u,
-          iy = (n - c.n) * y + v - c.v,
-          iz = (n - c.n) * z + w - c.w;
-        c.n = n;
-        c.u = u;
-        c.v = v;
-        c.w = w;
-        residual = Math.max(residual, Math.hypot(ix, iy, iz));
-        a.vx -= ix;
-        a.vy -= iy;
-        a.vz -= iz;
-        b.vx += ix;
-        b.vy += iy;
-        b.vz += iz;
-        for (const o of [a, b]) {
-          o.wx += ((z * iy - y * iz) * 2.5) / r;
-          o.wy += ((x * iz - z * ix) * 2.5) / r;
-          o.wz += ((y * ix - x * iy) * 2.5) / r;
+    const before = shot.observe && [event.a.vx, event.a.vy, event.a.vz];
+    if (contacts.some((c) => c.goal <= 1e-7) && contacts.some((c) => c.goal > 1e-7)) {
+      compressCluster(g, contacts);
+    } else
+      for (let k = 0; k < 48; k++) {
+        let residual = 0;
+        for (const c of contacts) {
+          const { a, b, x, y, z } = c;
+          const wx = (a.wx + b.wx) * r,
+            wy = (a.wy + b.wy) * r,
+            wz = (a.wz + b.wz) * r;
+          const vx = b.vx - a.vx - wy * z + wz * y,
+            vy = b.vy - a.vy - wz * x + wx * z,
+            vz = b.vz - a.vz - wx * y + wy * x;
+          const vn = x * vx + y * vy + z * vz;
+          const n = Math.max(0, c.n + (c.goal - vn) / 2);
+          let u = c.u - (vx - vn * x) / 7,
+            v = c.v - (vy - vn * y) / 7,
+            w = c.w - (vz - vn * z) / 7;
+          const scale = Math.min(1, (BALL_FRICTION * n) / (Math.hypot(u, v, w) || 1));
+          u *= scale;
+          v *= scale;
+          w *= scale;
+          const ix = (n - c.n) * x + u - c.u,
+            iy = (n - c.n) * y + v - c.v,
+            iz = (n - c.n) * z + w - c.w;
+          c.n = n;
+          c.u = u;
+          c.v = v;
+          c.w = w;
+          residual = Math.max(residual, Math.hypot(ix, iy, iz));
+          a.vx -= ix;
+          a.vy -= iy;
+          a.vz -= iz;
+          b.vx += ix;
+          b.vy += iy;
+          b.vz += iz;
+          for (const o of [a, b]) {
+            o.wx += ((z * iy - y * iz) * 2.5) / r;
+            o.wy += ((x * iz - z * ix) * 2.5) / r;
+            o.wz += ((y * ix - x * iy) * 2.5) / r;
+          }
         }
+        if (residual < 1e-10) break;
       }
-      if (residual < 1e-10) break;
-    }
     for (const o of active) if (o.z === r && o.vz < 0 && !(o.over >= 0) && isCloth(g, o.x, o.y)) o.vz = 0;
     for (const { a, b, x, y, z, n } of contacts)
       if (n) {
@@ -767,7 +834,7 @@
           nx: x,
           ny: y,
           nz: z,
-          before: { energy: initial },
+          before: { energy: initial, speed: a === event.a ? before : undefined },
           speed: [a.vx, a.vy, a.vz],
           energy: total()
         });
@@ -836,7 +903,7 @@
 
   // After inelastic collapse the surfaces can remain in contact while
   // cloth drag differs. Enforce nonnegative normal acceleration at rest.
-  function supportPairs(g, balls, phases) {
+  function supportPairs(g, balls, phases, horizon) {
     const diameter = 2 * g.r;
     for (let i = 0; i < balls.length; i++) {
       const a = balls[i],
@@ -852,6 +919,8 @@
         const vx = b.vx - a.vx,
           vy = b.vy - a.vy;
         const speed = (x * vx + y * vy) / diameter;
+        // Resolve reversals near sustained contact without shortening free flight.
+        if (Math.abs(speed) < 5) horizon = Math.min(horizon, STEP / 4);
         if (speed < -1e-7 || speed > 0.001) continue;
         const compression = -((n.ax - m.ax) * x + (n.ay - m.ay) * y) / diameter;
         if (compression <= 0 || compression * diameter < vx * vx + vy * vy) continue;
@@ -872,6 +941,7 @@
         }
       }
     }
+    return horizon;
   }
 
   // Resolve the earliest contact, invalidate the remaining candidates and
@@ -887,7 +957,7 @@
         horizon = Math.min(horizon, m.end);
         return m;
       });
-      if (balls.length > 1) supportPairs(g, balls, phases);
+      if (balls.length > 1) horizon = supportPairs(g, balls, phases, horizon);
       const e = firstEvent(g, balls, phases, horizon);
       const t = e ? e.t : horizon;
       for (let i = 0; i < balls.length; i++)
@@ -905,7 +975,7 @@
         // Bound inelastic collapse at the roundoff scale.
         shot.degenerate = (shot.degenerate || 0) + 1;
         // Let the time cursor escape a numerically identical root. At
-        // maximum shot speed this advances by less than 0.000006 mm.
+        // maximum shot speed this advances by less than 0.00001 mm.
         const epsilon = Math.min(remaining, 1e-9);
         for (const b of balls) if (!b.sunk) advance(g, b, phase(g, b), epsilon);
         remaining -= epsilon;
@@ -935,22 +1005,25 @@
     probe.vx = dx;
     probe.vy = dy;
     const scene = [probe, ...blockers];
-    const phases = scene.map(b => b.sunk ? null : {ax: 0, ay: 0, az: 0});
+    const phases = scene.map((b) => (b.sunk ? null : { ax: 0, ay: 0, az: 0 }));
     const event = firstEvent(g, scene, phases, limit);
     const distance = event?.t ?? limit;
-    return {x: origin.x + dx * distance, y: origin.y + dy * distance, distance, target: event?.b ?? undefined};
+    return { x: origin.x + dx * distance, y: origin.y + dy * distance, distance, target: event?.b ?? undefined };
   }
 
   function ray(g, balls, angle, side = 0) {
     const heading = launchAngle(g, angle, side);
-    const dx = Math.cos(heading), dy = Math.sin(heading);
+    const dx = Math.cos(heading),
+      dy = Math.sin(heading);
     const hit = guideSegment(g, balls[0], balls.slice(1), dx, dy, g.w + g.h);
     if (!hit.target) return hit;
 
-    const x = hit.target.x - hit.x, y = hit.target.y - hit.y;
+    const x = hit.target.x - hit.x,
+      y = hit.target.y - hit.y;
     const separation = Math.hypot(x, y);
     if (!separation) return hit;
-    const nx = x / separation, ny = y / separation;
+    const nx = x / separation,
+      ny = y / separation;
     const alignment = clamp(dx * nx + dy * ny, 0, 1);
     const start = g.r + 1;
     hit.objectPath = guideSegment(g, hit.target, [], nx, ny, start + 2 * g.r * (1 + 4 * alignment));
@@ -961,17 +1034,17 @@
     const tangent = dy * nx - dx * ny;
     if (Math.abs(tangent) > 1e-9) {
       const sign = Math.sign(tangent);
-      const blockers = balls.filter(b => b !== balls[0] && b !== hit.target);
+      const blockers = balls.filter((b) => b !== balls[0] && b !== hit.target);
       hit.cuePath = guideSegment(g, hit, blockers, -ny * sign, nx * sign, 10 * g.r * Math.abs(tangent));
     }
     return hit;
   }
 
   // Full dynamic preview is reserved for the developer lab.
-  function preview(g, balls, angle, side = 0, top = 0, power = 0.45) {
+  function preview(g, balls, angle, side = 0, top = 0, power = 0.45, opening = false) {
     const cloned = balls.map(copy),
       cue = cloned[0];
-    strike(g, cue, angle, power, side, top);
+    strike(g, cue, angle, power, side, top, opening);
     const speed = Math.hypot(cue.vx, cue.vy),
       dx = cue.vx / speed,
       dy = cue.vy / speed;

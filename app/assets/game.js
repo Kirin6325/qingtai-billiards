@@ -451,7 +451,7 @@
       shot = R.begin(rules, balls, mode);
       rules.inHand = false;
       accumulator = 0;
-      P.strike(geometry, balls[0], action.angle, action.power, action.side, action.top);
+      P.strike(geometry, balls[0], action.angle, action.power, action.side, action.top, rules.opening);
       syncClock(now);
     } else if (action.kind === 'place' && rules.inHand) {
       if (![action.x, action.y].every(Number.isFinite) || !P.canPlaceCue(geometry, balls, action.x, action.y, placementArea())) return false;
