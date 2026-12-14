@@ -71,12 +71,18 @@ for (const mode of ['pool', 'snooker']) {
     assert.ok(Math.abs(pocket.y - (middle.mouthY - middle.shelf)) < 1e-8);
   });
 
-  test(`${mode}: the cue guide branches only after first ball contact and follows the cut or spin`, () => {
+  test(`${mode}: the cue guide branches only after first ball contact and shows the contact tangent independently of power and top spin`, () => {
     const g = P.tableGeometry(mode);
     const diameter = 2 * g.r;
     const target = P.ball(g, 1, g.w / 2, g.h / 2);
     const cue = P.ball(g, 0, target.x - 250, target.y - diameter * .5);
     const clean = P.ray(g, [cue, target], 0, 0);
+    for (const power of [.01,.45,1]) for (const top of [-.7,0,.7]) {
+      assert.deepEqual(P.ray(g,[cue,target],0,0,top,power),clean);
+    }
+    const u = clean.cuePath.x - clean.x, v = clean.cuePath.y - clean.y;
+    assert.ok(Math.abs(u*(target.x-clean.x)+v*(target.y-clean.y)) < 1e-8);
+    assert.ok(Math.abs(u*(clean.objectPath.x-target.x)+v*(clean.objectPath.y-target.y)) < 1e-8);
     assert.equal(clean.target, target);
     assert.ok(clean.cuePath.x > clean.x && clean.cuePath.y < clean.y);
     assert.equal(P.ray(g, [cue, target], -Math.PI / 2, 0).cuePath, undefined);
@@ -88,8 +94,9 @@ for (const mode of ['pool', 'snooker']) {
 
     cue.x = target.x - diameter * 1.25;
     cue.y = target.y;
-    const draw = P.ray(g, [cue, target], 0, 0, -.65, .9);
-    const follow = P.ray(g, [cue, target], 0, 0, .65, .9);
+    assert.equal(P.ray(g,[cue,target],0,0,-.65,.9).cuePath, undefined);
+    const draw = P.preview(g, [cue, target], 0, 0, -.65, .9);
+    const follow = P.preview(g, [cue, target], 0, 0, .65, .9);
     assert.ok(draw.cuePath.x < draw.x && follow.cuePath.x > follow.x);
     assert.ok(Math.abs(draw.cuePath.y - draw.y) < 1e-8 && Math.abs(follow.cuePath.y - follow.y) < 1e-8);
   });
@@ -302,4 +309,22 @@ test('the final colors still have to be struck and potted in order', () => {
   finish();
   assert.deepEqual(state.score, [0, 4]);
   assert.equal(state.clear, 0);
+});
+
+test('snooker opening allows repeated D placements and excludes occupied spots in all sessions', () => {
+  const g = P.tableGeometry('snooker');
+  for (const practice of [true,false]) {
+    const balls = P.rack(g), rules = R.newState('snooker',practice);
+    const area = () => R.placementArea(rules,'snooker',practice);
+    assert.equal(area(),'d');
+    for (const [x,y] of [[110,150],[200,-120],[0,100],[292,0]]) {
+      assert.ok(P.canPlaceCue(g,balls,g.baulk+x,g.h/2+y,area()));
+      Object.assign(balls[0],P.ball(g,0,g.baulk+x,g.h/2+y));
+    }
+    for (const [x,y] of [[0,0],[-1,100],[293,0],[210,210]]) {
+      assert.equal(P.canPlaceCue(g,balls,g.baulk+x,g.h/2+y,area()),false);
+    }
+    rules.inHand=false;
+    assert.equal(area(),null);
+  }
 });

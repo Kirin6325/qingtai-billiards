@@ -375,14 +375,18 @@
     Object.assign(target, ball(g, target.id, x, y));
   }
 
+  function launchAngle(g, angle, side) {
+    // Effective cue-end mass (kg), independent of table units.
+    const face = Math.sqrt(1 - side * side);
+    return angle - Math.atan2(2.5 * side * face, 1 + g.mass / 0.003 + 2.5 * face * face);
+  }
+
   function strike(g, cue, angle, power, side, top) {
     const scale = Math.max(1, Math.hypot(side, top) / MAX_SPIN);
     side /= scale;
     top /= scale;
     const speed = 100 + 5250 * Math.pow(power, 1.35);
-    // Effective cue-end mass (kg), independent of table units.
-    const face = Math.sqrt(1 - side * side);
-    const adjustedAngle = angle - Math.atan2(2.5 * side * face, 1 + g.mass / 0.003 + 2.5 * face * face);
+    const adjustedAngle = launchAngle(g, angle, side);
     cue.vx = Math.cos(adjustedAngle) * speed;
     cue.vy = Math.sin(adjustedAngle) * speed;
     cue.wx = (-cue.vy * top * 2.5) / g.r;
@@ -925,7 +929,46 @@
     return { first: null, offTable: [], potted: [] };
   }
 
-  function ray(g, balls, angle, side = 0, top = 0, power = 0.45) {
+  // Unit speed makes event time a geometric distance. Only the probe moves.
+  function guideSegment(g, origin, blockers, dx, dy, limit) {
+    const probe = ball(g, 0, origin.x, origin.y);
+    probe.vx = dx;
+    probe.vy = dy;
+    const scene = [probe, ...blockers];
+    const phases = scene.map(b => b.sunk ? null : {ax: 0, ay: 0, az: 0});
+    const event = firstEvent(g, scene, phases, limit);
+    const distance = event?.t ?? limit;
+    return {x: origin.x + dx * distance, y: origin.y + dy * distance, distance, target: event?.b ?? undefined};
+  }
+
+  function ray(g, balls, angle, side = 0) {
+    const heading = launchAngle(g, angle, side);
+    const dx = Math.cos(heading), dy = Math.sin(heading);
+    const hit = guideSegment(g, balls[0], balls.slice(1), dx, dy, g.w + g.h);
+    if (!hit.target) return hit;
+
+    const x = hit.target.x - hit.x, y = hit.target.y - hit.y;
+    const separation = Math.hypot(x, y);
+    if (!separation) return hit;
+    const nx = x / separation, ny = y / separation;
+    const alignment = clamp(dx * nx + dy * ny, 0, 1);
+    const start = g.r + 1;
+    hit.objectPath = guideSegment(g, hit.target, [], nx, ny, start + 2 * g.r * (1 + 4 * alignment));
+    hit.objectPath.startX = hit.target.x + nx * start;
+    hit.objectPath.startY = hit.target.y + ny * start;
+
+    // Signed projection onto the contact tangent selects the outgoing side.
+    const tangent = dy * nx - dx * ny;
+    if (Math.abs(tangent) > 1e-9) {
+      const sign = Math.sign(tangent);
+      const blockers = balls.filter(b => b !== balls[0] && b !== hit.target);
+      hit.cuePath = guideSegment(g, hit, blockers, -ny * sign, nx * sign, 10 * g.r * Math.abs(tangent));
+    }
+    return hit;
+  }
+
+  // Full dynamic preview is reserved for the developer lab.
+  function preview(g, balls, angle, side = 0, top = 0, power = 0.45) {
     const cloned = balls.map(copy),
       cue = cloned[0];
     strike(g, cue, angle, power, side, top);
@@ -1028,6 +1071,7 @@
     strike,
     step,
     ray,
+    preview,
     clamp,
     normalizeOrientation,
     blendOrientation

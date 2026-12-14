@@ -628,7 +628,9 @@
     if (!controlsAllowed()) return false;
     const point = view.point(event, geometry);
     const cue = balls[0];
-    if (placementArea() && !cue.sunk && Math.hypot(cue.x - point.x, cue.y - point.y) <= geometry.r * 1.4) {
+    const area = placementArea();
+    const grabRadius = area === 'd' ? Math.max(geometry.r * 1.4, view.touchRadius()) : geometry.r * 1.4;
+    if (area && !cue.sunk && Math.hypot(cue.x - point.x, cue.y - point.y) <= grabRadius) {
       placementDrag = {cue, revision, offsetX: cue.x - point.x, offsetY: cue.y - point.y};
       dirty = true;
       showStatus();

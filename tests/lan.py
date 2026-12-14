@@ -12,6 +12,27 @@ assets = Path("app/assets").resolve()
 url = "http://127.0.0.1:8765/play?room=432198"
 edge = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 executable = os.getenv("CHROMIUM") or (str(edge) if edge.exists() else None)
+def drag_in_d(page):
+    rect=page.locator("#table").bounding_box()
+    scale=min((rect["width"]-14)/(3569+240),(rect["height"]-14)/(1778+240))
+    def point(x,y):
+        return (rect["x"]+rect["width"]/2+(2832-3569/2+x)*scale,
+                rect["y"]+rect["height"]/2+y*scale)
+    for start,end in [((100,215),(170,45)),((170,45),(120,-140))]:
+        page.mouse.move(*point(*start))
+        page.mouse.down()
+        page.mouse.move(*point(*end),steps=5)
+        page.mouse.up()
+        page.wait_for_function("p=>window.cueAt && Math.hypot(cueAt[0]-2832-p[0],cueAt[1]-889-p[1])<15",arg=list(end),timeout=2500)
+
+track_cue="""Object.defineProperty(window,'createCueView',{set:create=>{
+    window.make=canvas=>{
+        const view=create(canvas), draw=view.draw;
+        view.draw=(g,balls,...args)=>{window.cueAt=[balls[0].x,balls[0].y];draw(g,balls,...args)};
+        return view;
+    }
+},get:()=>window.make});"""
+
 with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
     subprocess.run(["javac", "-encoding", "UTF-8", "-d", tmp,
                     "app/java/cn/qingtai/billiards/RoomServer.java", "tests/BrowserRoomTestServer.java"], check=True)
@@ -26,6 +47,14 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
     lab.locator("#tick").click()
     assert not errors, errors
     lab.close()
+    for session in ["practice","local"]:
+        page=browser.new_page(viewport={"width":800,"height":380})
+        page.add_init_script(track_cue)
+        page.goto((assets/"index.html").as_uri())
+        page.locator("[data-session="+session+"]").click()
+        page.locator("[data-mode=snooker]").click()
+        drag_in_d(page)
+        page.close()
     for mode in ["pool", "snooker"]:
         proc = subprocess.Popen(["java", "-cp", tmp, "cn.qingtai.billiards.BrowserRoomTestServer", str(assets)],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -42,6 +71,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
             def publish(frame):
                 proc.stdin.write(frame.encode()+b"\n")
                 proc.stdin.flush()
+            host.add_init_script(track_cue)
             host.expose_function("writeSnapshot",publish)
             host.add_init_script("""window.counts=[];window.draws=[];
               function sample(t){if(window.last?.moving)draws.push(t);requestAnimationFrame(sample)}
@@ -90,6 +120,9 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
                     time.sleep(.025)
                 raise AssertionError((errors,guest.locator("#notice").text_content()))
             wait(lambda: guest.locator("#game").is_visible() and host.locator("#shoot").is_enabled())
+            if mode=="snooker":
+                drag_in_d(host)
+                wait(lambda: guest.evaluate("displayed[0][1]===%s && displayed[0][2]===%s" % tuple(host.evaluate("cueAt"))))
             host.locator("#power").evaluate("e=>{e.value=84;e.dispatchEvent(new Event('input'))}")
             host.locator("#shoot").click()
             wait(lambda: host.evaluate("counts.length>3 && !last.moving"))

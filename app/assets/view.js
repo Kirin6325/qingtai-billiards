@@ -305,11 +305,11 @@
   }
 
   let lastGuide;
-  function drawAim(ctx, g, balls, {angle, power, side, top, isLegal}) {
+  function drawAim(ctx, g, balls, {angle, power, side, isLegal}) {
     const cue = balls[0];
-    const key = [angle,side,top,power,...balls.map(b=>[b.id,b.x,b.y,b.z,b.sunk].join(','))].join('|');
+    const key = [angle,side,...balls.map(b=>[b.id,b.x,b.y,b.z,b.sunk].join(','))].join('|');
     if (g !== lastGuide?.g || key !== lastGuide.key) {
-      lastGuide = {g,key,hit:ray(g, balls, angle, side, top, power)};
+      lastGuide = {g,key,hit:ray(g, balls, angle, side)};
     }
     const hit = lastGuide.hit;
     ctx.save();
@@ -330,7 +330,7 @@
         ctx.lineWidth = 4.2;
         ctx.beginPath();
         ctx.moveTo(hit.x, hit.y);
-        for (const point of exit.points) ctx.lineTo(...point);
+        ctx.lineTo(exit.x, exit.y);
         ctx.stroke();
         ctx.setLineDash([]);
       }
@@ -432,7 +432,7 @@
         y: (event.clientY - rect.top - transform.y) / transform.scale};
     }
 
-    return {draw, point};
+    return {draw, point, touchRadius: () => 18 / transform.scale};
   }
 
   globalThis.createCueView = createView;

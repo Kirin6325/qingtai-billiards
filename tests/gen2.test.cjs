@@ -16,7 +16,7 @@ test('440 shots: first event or stopping point agrees with shadow shot', () => {
         b = P.ball(g, 1, 1050, 600 + ((i * 17) % 129) - 64),
         bs = [a, b];
       let args = [0.02 * Math.sin(i), 0.18 + (0.82 * (i % 17)) / 16, 0.5 * Math.sin(i), 0.5 * Math.cos(i)];
-      let h = P.ray(g, bs, args[0], args[2], args[3], args[1]);
+      let h = P.preview(g, bs, args[0], args[2], args[3], args[1]);
       P.strike(g, a, ...args);
       let contact;
       let shot = { first: null, potted: [], offTable: [], observe: (e) => (contact ??= e) };

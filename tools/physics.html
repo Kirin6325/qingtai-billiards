@@ -130,7 +130,7 @@
     function start() {
       if (shot) return;
       const [a, p, s, t] = args();
-      preview = P.ray(g, balls, a, s, t, p);
+      preview = P.preview(g, balls, a, s, t, p);
       shot = {
         first: null,
         potted: [],

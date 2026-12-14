@@ -12,13 +12,13 @@
 
   function newState(mode, practice) {
     return {turn: 0, score: [0, 0], groups: [null, null], phase: 'red', clear: 0,
-      opening: true, inHand: mode === 'pool' || !practice, winner: null, notice: '单击或滑动台面瞄准，滚轮微调'};
+      opening: true, inHand: true, winner: null, notice: '单击或滑动台面瞄准，滚轮微调'};
   }
 
   function placementArea(state, mode, practice) {
     if (!state.inHand) return null;
     if (mode === 'pool' && state.opening) return 'break';
-    return mode === 'snooker' && !practice ? 'd' : 'table';
+    return mode === 'snooker' && (state.opening || !practice) ? 'd' : 'table';
   }
 
   function targetLabel(state, balls, mode) {
