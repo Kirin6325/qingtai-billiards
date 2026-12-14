@@ -1011,6 +1011,11 @@
     return { x: origin.x + dx * distance, y: origin.y + dy * distance, distance, target: event?.b ?? undefined };
   }
 
+  function objectGuideLength(g, alignment) {
+    const maxDiameters = g.mode === 'snooker' ? 8.5 : 5;
+    return 2 * g.r * (1 + (maxDiameters - 1) * alignment);
+  }
+
   function ray(g, balls, angle, side = 0) {
     const heading = launchAngle(g, angle, side);
     const dx = Math.cos(heading),
@@ -1026,7 +1031,7 @@
       ny = y / separation;
     const alignment = clamp(dx * nx + dy * ny, 0, 1);
     const start = g.r + 1;
-    hit.objectPath = guideSegment(g, hit.target, [], nx, ny, start + 2 * g.r * (1 + 4 * alignment));
+    hit.objectPath = guideSegment(g, hit.target, [], nx, ny, start + objectGuideLength(g, alignment));
     hit.objectPath.startX = hit.target.x + nx * start;
     hit.objectPath.startY = hit.target.y + ny * start;
 
@@ -1058,7 +1063,7 @@
     hit.target = balls.find((b) => b.id === obj.id);
     const alignment = clamp((dx * e.normal[0] + dy * e.normal[1]) / (2 * g.r), 0, 1);
     const start = g.r + 1,
-      length = start + 2 * g.r * (1 + 4 * alignment);
+      length = start + objectGuideLength(g, alignment);
     // The object line is a chord of its simulated path. Ignore blockers
     // beyond first contact by design. For a shot too weak to span the guide,
     // extend its last tangent to the usual length or the first table boundary.

@@ -49,13 +49,14 @@ for (const mode of ['pool', 'snooker']) {
       assert.equal(hit.target, target);
       return Math.hypot(hit.objectPath.x - hit.objectPath.startX, hit.objectPath.y - hit.objectPath.startY);
     }
-    for (const [offset, length] of [[0, 5], [Math.sqrt(.75), 3], [1 - 1e-8, 1]]) {
+    const maxLength = mode === 'snooker' ? 8.5 : 5;
+    for (const [offset, length] of [[0, maxLength], [Math.sqrt(.75), (1 + maxLength) / 2], [1 - 1e-9, 1]]) {
       cue.y = target.y - offset * diameter;
       assert.ok(Math.abs(lengthFor([cue, target]) / diameter - length) < .001);
     }
     cue.y = target.y;
     const blocker = P.ball(g, 2, target.x + diameter * 1.75, target.y);
-    assert.ok(Math.abs(lengthFor([cue, target, blocker]) - diameter * 5) < 1e-8);
+    assert.ok(Math.abs(lengthFor([cue, target, blocker]) - diameter * maxLength) < 1e-8);
 
     target.x = g.w - diameter * 3;
     cue.x = target.x - diameter * 3;
