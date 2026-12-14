@@ -26,8 +26,21 @@ def request(url, limit, method="GET", body=None, headers=None):
     # Writes carry the release token in the body. Redirects may only be followed for reads.
     allow_redirects = body is None and not req.has_header("Authorization")
     opener = urllib.request.build_opener() if allow_redirects else urllib.request.build_opener(NoRedirect())
-    with opener.open(req, timeout=25) as response:
-        data = response.read(limit + 1)
+    # Gitee can time out during TLS negotiation from hosted runners.
+    # Only replay reads and the identical release metadata update. Never
+    # replay creation or file uploads after an ambiguous response.
+    attempts = 4 if method in ("GET", "PATCH") else 1
+    for attempt in range(attempts):
+        try:
+            with opener.open(req, timeout=12 if attempts > 1 else 25) as response:
+                data = response.read(limit + 1)
+            break
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(2 ** attempt)
     if len(data) > limit:
         raise ValueError("Response exceeded the expected size")
     return data
