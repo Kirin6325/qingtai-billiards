@@ -398,6 +398,7 @@ public final class MainActivity extends Activity {
         String code = Integer.toString(100000 + random.nextInt(900000));
         try {
             RoomServer hosting = new RoomServer(RoomServer.PORT, code, new RoomServer.Listener() {
+                @Override public String gameVersion() { return game.pack == null ? updater.installedVersion() : game.pack.version; }
                 @Override public InputStream asset(String name) throws IOException { return game.asset(name); }
 
                 @Override public void event(String type, String value) {

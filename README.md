@@ -25,7 +25,7 @@
 
 在 Windows 上使用 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0，运行 `.\build-apk.ps1 -Sdk <SDK目录> -Jdk <JDK目录>`。签名后的 APK 位于 `dist/`。
 
-运行 `node --test tests/billiards.test.cjs` 可检查球体碰撞、袋口、加塞反弹和斯诺克判罚。
+运行 `node --test tests/*.test.cjs` 可检查球体碰撞、袋口、加塞反弹和斯诺克判罚。参见[第二代物理引擎说明](PHYSICS.md)、[基准与验收报告](VALIDATION.md)和[本地调试页](tools/physics.html)。
 
 ### 游戏内容更新
 

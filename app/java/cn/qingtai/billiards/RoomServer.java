@@ -24,6 +24,7 @@ final class RoomServer implements Closeable {
     private static final byte[] EMPTY = new byte[0];
 
     interface Listener {
+        String gameVersion();
         InputStream asset(String name) throws IOException;
         void event(String type, String value);
     }
@@ -86,6 +87,7 @@ final class RoomServer implements Closeable {
             int length = 0;
             String key = "";
             String joinCode = "";
+            String protocol = "";
             boolean endHeaders = false;
             for (int i = 0; i < 40; i++) {
                 String header = line(input);
@@ -94,6 +96,7 @@ final class RoomServer implements Closeable {
                 if (split < 0) return;
                 String name = header.substring(0, split).toLowerCase(Locale.ROOT);
                 String value = header.substring(split + 1).trim();
+                if (name.equals("x-cue-protocol")) protocol = value;
                 if (name.equals("x-room-key")) key = value;
                 if (name.equals("x-room-code")) joinCode = value;
                 if (name.equals("content-length")) length = Integer.parseInt(value);
@@ -104,6 +107,10 @@ final class RoomServer implements Closeable {
             String path = request[1].split("\\?", 2)[0];
             if (method.equals("GET") && !path.startsWith("/room/")) {
                 serveAsset(output, path);
+                return;
+            }
+            if (!protocol.equals("2/2/" + listener.gameVersion())) {
+                reply(output, "426 Upgrade Required", "text/plain", EMPTY);
                 return;
             }
             if (path.equals("/room/join") && method.equals("POST")) {

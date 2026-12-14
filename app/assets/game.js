@@ -20,7 +20,15 @@
   const entryPages = ['home', 'lan-choice', 'choose-table', 'lan-join', 'guest-entry'];
   const shotDuration = 30_000;
   const pauseCooldown = 30_000;
-  const aimInterval = 70;
+  const aimInterval = 50;
+  const wireVersion = '2/' + P.ENGINE + '/0.9.0';
+  let frameInterval = 34;
+  const meter = new URLSearchParams(location.search).get('debug') === 'physics' ? document.createElement('output') : null;
+  let meterTime = 0, renders = 0, frames = 0, cpu = 0;
+  if (meter) {
+    meter.style.cssText='position:fixed;z-index:100;left:4px;bottom:4px;background:#061b20;color:#9effdc;padding:4px;pointer-events:none';
+    document.body.append(meter);
+  }
   const fullCircle = 2 * Math.PI;
   const increment = .01 * Math.PI / 180;
   const dragThreshold = 6;
@@ -354,22 +362,28 @@
 
   function publish() {
     if (session !== 'host' || !native) return;
+    if (meter) frames++;
     lastPublication = performance.now();
     publishedAim = currentRoomAim();
-    native.publish(JSON.stringify({v: 1, frame: ++lastFrame, revision, round, rematchInviter, roomEnding, mode, rules, moving: Boolean(shot),
+    native.publish(JSON.stringify({v: wireVersion, frame: ++lastFrame, revision, round, rematchInviter, roomEnding, mode, rules, moving: Boolean(shot),
       emergency, pauseVersion, clockRemaining: remainingTime(lastPublication), clockRunning: deadline !== null,
       pauseCooldown: Math.max(0, emergencyUntil - lastPublication),
       aim: publishedAim ? {angle: publishedAim.angle, side: publishedAim.side, top: publishedAim.top ?? 0, power: publishedAim.power} : null,
       balls: balls.map(b => [b.id, b.x, b.y, 0, b.sunk, b.z, b.pocket,
-        b.orientation.map(value => Math.round(value * 10000) / 10000), Math.round(Math.hypot(b.wx, b.wy, b.wz))])}));
+        b.orientation.map(value => Math.round(value * 10000) / 10000), Math.round(Math.hypot(b.wx, b.wy, b.wz)), b.vx,b.vy,b.vz,b.wx,b.wy,b.wz])}));
   }
 
   function receiveFrame(frame) {
-    if (!frame || frame.v !== 1 || frameNumber >= frame.frame || !Array.isArray(frame.balls)) return;
+    if (!frame || frame.v !== wireVersion) {
+      showGuestEntry('房间版本不兼容，请重新打开房主提供的链接。');
+      return;
+    }
+    if (frameNumber >= frame.frame || !Array.isArray(frame.balls)) return;
     const oldTurn = rules.turn;
     const sameTable = frame.mode === mode;
     const nextRound = frame.round ?? 0;
     const sameRound = nextRound === round;
+    if (meter) frames++;
     frameNumber = frame.frame;
     if (frame.roomEnding) {
       const {actor, reason} = frame.roomEnding;
@@ -391,9 +405,10 @@
     pauseVersion = frame.pauseVersion;
     mode = frame.mode;
     if (!sameTable) geometry = P.tableGeometry(mode);
-    priorPositions = sameTable && frame.moving && remoteMoving ? balls : null;
+    priorPositions = sameTable && sameRound && frame.moving && remoteMoving && now-arrivalTime<160 ? balls : null;
+    if (priorPositions) frameInterval = P.clamp(.75*frameInterval+.25*(now-arrivalTime),22,80);
     arrivalTime = now;
-    balls = frame.balls.map(([id, x, y, rotation, sunk, z = geometry.r, pocket = -1, orientation, spinSpeed = 0]) => ({id, x, y, z, pocket, sunk,
+    balls = frame.balls.map(([id, x, y, rotation, sunk, z = geometry.r, pocket = -1, orientation, spinSpeed = 0,vx,vy,vz,wx,wy,wz]) => ({vx,vy,vz,wx,wy,wz,id, x, y, z, pocket, sunk,
       orientation: Array.isArray(orientation) && orientation.length === 4 && orientation.every(Number.isFinite)
         ? P.normalizeOrientation(orientation) : [0, 0, Math.sin(rotation / 2 || 0), Math.cos(rotation / 2 || 0)], spinSpeed}));
     rules = frame.rules;
@@ -510,6 +525,7 @@
     drawClock(now);
     const frozen = emergency || (room.open && !networkSession());
     if (shot && !frozen) {
+      const started = meter && performance.now();
       const removed = shot.potted.length + shot.offTable.length;
       accumulator += elapsed;
       while (accumulator >= P.STEP && shot) {
@@ -530,7 +546,8 @@
       }
       if (shot && shot.potted.length + shot.offTable.length !== removed) showStatus();
       dirty = true;
-      if (shot && now - lastPublication >= 55) publish();
+      if (meter) cpu += performance.now() - started;
+      if (shot && now - lastPublication >= 32) publish();
     }
     if (session === 'host' && ((now - lastPublication >= aimInterval && !sameAim(currentRoomAim(), publishedAim))
         || (deadline !== null && now - lastPublication >= 240))) publish();
@@ -538,7 +555,7 @@
     if (screen === 'game' && (dirty || remoteMoving)) {
       const aim = displayedAim();
       const guide = aim ? {...aim, isLegal: id => session === 'practice' || R.firstBallLegal(rules, balls, mode, id)} : null;
-      const interpolation = P.clamp((now - arrivalTime) / 65, 0, 1);
+      const interpolation = P.clamp((now - arrivalTime) / frameInterval, 0, 1);
       const area = controlsAllowed() ? placementArea() : null;
       const shownBalls = placementDrag?.revision === revision && area ? [placementDrag.cue, ...balls.slice(1)]
         : remoteMoving && priorPositions ? balls.map((b, i) => {
@@ -550,7 +567,14 @@
           spinSpeed: prior.spinSpeed + (b.spinSpeed - prior.spinSpeed) * interpolation};
       }) : balls;
       view.draw(geometry, shownBalls, guide, area);
+      if (meter) renders++;
       dirty = false;
+    }
+    if (meter && now-meterTime>=1000) {
+      const dt = (now-meterTime)/1000;
+      meter.textContent = [Math.round(renders/dt)+' FPS', (cpu/dt).toFixed(1)+' ms/s', (frames/dt).toFixed(1)+' Hz LAN'].join(' · ');
+      renders = frames = cpu = 0;
+      meterTime = now;
     }
     requestAnimationFrame(chartFrame);
   }
@@ -1118,6 +1142,7 @@
   async function request(path, method = 'GET', body) {
     const headers = guestToken ? {'X-Room-Key': guestToken} : {};
     if (path === '/room/join' && /^[1-9][0-9]{5}$/.test(roomCodeFromLink)) headers['X-Room-Code'] = roomCodeFromLink;
+    headers['X-Cue-Protocol'] = wireVersion;
     if (body) headers['Content-Type'] = 'application/json';
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 4000);
@@ -1132,6 +1157,7 @@
       const frame = await response.json();
       if (connected) receiveFrame(frame);
     }
+    else if (response.status === 426) showGuestEntry('房间版本已更换，请重新打开房主提供的链接。');
     else if (response.status !== 204) throw Error('无法同步房间');
   }
 
@@ -1147,6 +1173,7 @@
         showGuestEntry('请填写房主当前显示的 6 位房间号。', true);
         return;
       }
+      if (response.status === 426) throw Error('房间版本不兼容，请刷新页面');
       if (response.status === 409) throw Error('房间已有两位玩家');
       if (!response.ok) throw Error('无法加入房间');
       guestToken = await response.text();
@@ -1169,7 +1196,7 @@
             return;
           }
         }
-        setTimeout(poll, 70);
+        setTimeout(poll, remoteMoving ? 25 : 48);
       };
       poll();
     } catch (error) {

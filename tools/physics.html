@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>青台 · 接触分析</title>
+  <style>
+    body {
+      margin: 16px;
+      background: #081d21;
+      color: #d1ebdf;
+      font: 14px system-ui;
+    }
+    header,
+    section {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    strong {
+      font-size: 19px;
+      color: #ffda90;
+    }
+    input,
+    button,
+    select {
+      background: #123337;
+      border: 1px solid #456761;
+      color: inherit;
+      border-radius: 5px;
+      padding: 7px;
+    }
+    input {
+      width: 64px;
+    }
+    button {
+      cursor: pointer;
+    }
+    #go {
+      color: #13241c;
+      background: #efc47c;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 65vh;
+      touch-action: none;
+    }
+    pre {
+      line-height: 1.5;
+      max-height: 23vh;
+      overflow: auto;
+      flex: 1;
+      min-width: 310px;
+    }
+    small {
+      color: #8bc2b0;
+    }
+  </style>
+  <header>
+    <strong>青台 · 接触分析</strong>
+    <select id="mode">
+      <option value="pool">中式八球</option>
+      <option value="snooker">斯诺克</option>
+    </select>
+    <select id="layout">
+      <option>切球</option>
+      <option>中袋</option>
+      <option>开球</option>
+    </select>
+    <label>角度 ° <input id="angle" type="number" value="0" step=".01" /></label>
+    <label>力度 % <input id="force" type="number" min="1" max="100" value="65" /></label>
+    <label>左右 <input type="number" value="0" step=".05" id="side" /></label>
+    <label>高低 <input type="number" value="0" step=".05" id="top" /></label>
+    <button id="go">出杆</button><button id="pause">暂停</button><button id="tick">单步</button
+    ><button id="reset">重置</button>
+  </header>
+  <canvas id="table"></canvas>
+  <small>出杆前可拖球 · 青色为接触几何及球心轨迹 · 黄色为预演 · 红色为碰撞法线</small>
+  <output id="perf"></output>
+  <section>
+    <pre id="states"></pre>
+    <pre id="events"></pre>
+  </section>
+  <script src="../app/assets/physics.js"></script>
+  <script src="../app/assets/view.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      P = CuePhysics,
+      canvas = $('table'),
+      ctx = canvas.getContext('2d'),
+      view = createCueView(canvas);
+    let g,
+      balls,
+      shot,
+      paused,
+      done,
+      drag,
+      paths,
+      events,
+      preview,
+      elapsed = 0,
+      previous = 0,
+      frames = 0,
+      cost = 0,
+      stamp = 0;
+    const args = () => [
+      (+$('angle').value * Math.PI) / 180,
+      P.clamp(+$('force').value, 1, 100) / 100,
+      +$('side').value,
+      +$('top').value
+    ];
+    function reset() {
+      g = P.tableGeometry($('mode').value);
+      const i = $('layout').selectedIndex;
+      balls =
+        i === 2
+          ? P.rack(g)
+          : i === 1
+            ? [P.ball(g, 0, g.w / 2, 680), P.ball(g, 1, g.w / 2, 300)]
+            : [P.ball(g, 0, g.w / 3, 600), P.ball(g, 1, g.w / 2, 625)];
+      $('angle').value = i === 2 ? 180 : i === 1 ? -90 : 0;
+      events = [];
+      paths = balls.map(() => []);
+      preview = shot = drag = null;
+      elapsed = 0;
+      paused = done = false;
+      $('pause').textContent = '暂停';
+    }
+    function start() {
+      if (shot) return;
+      const [a, p, s, t] = args();
+      preview = P.ray(g, balls, a, s, t, p);
+      shot = {
+        first: null,
+        potted: [],
+        offTable: [],
+        observe: (e) => {
+          events.push(e);
+          if (events.length > 60) events.shift();
+        }
+      };
+      P.strike(g, balls[0], a, p, s, t);
+    }
+    function step() {
+      if (done) return;
+      const begin = performance.now();
+      done = !P.step(g, balls, shot);
+      cost += performance.now() - begin;
+      balls.forEach((b, i) => {
+        const path = paths[i],
+          last = path.at(-1);
+        if (!b.sunk && (!last || Math.hypot(last[0] - b.x, last[1] - b.y) > 3)) path.push([b.x, b.y]);
+      });
+    }
+    $('go').onclick = () => {
+      start();
+      paused = false;
+    };
+    $('pause').onclick = () => {
+      paused = !paused;
+      $('pause').textContent = paused ? '继续' : '暂停';
+    };
+    $('tick').onclick = () => {
+      start();
+      paused = true;
+      step();
+    };
+    $('mode').onchange = $('layout').onchange = $('reset').onclick = reset;
+    canvas.onpointerdown = (e) => {
+      if (shot) return;
+      const p = view.point(e, g);
+      drag = balls.find((b) => Math.hypot(p.x - b.x, p.y - b.y) < g.r * 1.5);
+      canvas.setPointerCapture(e.pointerId);
+    };
+    canvas.onpointermove = (e) => {
+      if (!drag) return;
+      const p = view.point(e, g);
+      if (P.isCloth(g, p.x, p.y) && balls.every((b) => b === drag || Math.hypot(p.x - b.x, p.y - b.y) >= 2 * g.r))
+        Object.assign(drag, { x: p.x, y: p.y });
+    };
+    canvas.onpointerup = canvas.onpointercancel = () => (drag = null);
+    function line(points, color = '#69ffff') {
+      if (!points.length) return;
+      ctx.beginPath();
+      ctx.moveTo(...points[0]);
+      for (const p of points.slice(1)) ctx.lineTo(...p);
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    }
+    function draw(now) {
+      elapsed += Math.min(0.05, (now - previous) / 1000);
+      previous = now;
+      if (!shot || paused || done) elapsed = 0;
+      while (elapsed >= P.STEP) {
+        step();
+        elapsed -= P.STEP;
+      }
+      const [angle, power, side, top] = args();
+      view.draw(g, balls, shot ? null : { angle, power, side, top, isLegal: () => true });
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#69ffff';
+      for (const s of g.surfaces) {
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y);
+        if (s.radius) ctx.arc(s.cx, s.cy, s.radius, s.start, s.end, s.ccw);
+        else ctx.lineTo(s.u, s.v);
+        ctx.stroke();
+      }
+      for (const p of g.pockets) {
+        line(p.slate);
+        line(p.rear);
+      }
+      for (const b of balls)
+        if (!b.sunk) {
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, g.r, 0, 2 * Math.PI);
+          ctx.stroke();
+        }
+      for (const path of paths) line(path);
+      if (preview) {
+        const h = preview,
+          o = h.objectPath;
+        ctx.setLineDash([10, 9]);
+        line([paths[0][0] || [h.x, h.y], [h.x, h.y], ...(h.cuePath?.points || [])], '#ffdc75');
+        if (o)
+          line(
+            [
+              [o.startX, o.startY],
+              [o.x, o.y]
+            ],
+            '#ffdc75'
+          );
+        ctx.setLineDash([]);
+      }
+      for (const e of events.slice(-12))
+        if (e.nx != null) {
+          const x = e.x + e.nx * g.r,
+            y = e.y + e.ny * g.r;
+          line(
+            [
+              [x, y],
+              [x + 100 * e.nx, y + 100 * e.ny]
+            ],
+            '#ff5959'
+          );
+          ctx.fillStyle = '#ff5959';
+          ctx.beginPath();
+          ctx.arc(x, y, 6, 0, 2 * Math.PI);
+          ctx.fill();
+        }
+      frames++;
+      if (now - stamp > 500) {
+        $('perf').textContent =
+          ' · ' + Math.round((1000 * frames) / (now - stamp)) + ' FPS · 物理 ' + (cost / frames).toFixed(3) + ' ms/帧';
+        stamp = now;
+        cost = frames = 0;
+      }
+      const vec = (v) => v?.map((a) => a.toFixed(1)).join(' ') || '';
+      $('states').textContent =
+        '球 / 状态 / 速度 mm/s / 角速度 rad/s / 高度 mm\n' +
+        balls
+          .map((b) =>
+            [
+              b.id,
+              b.sunk ? 'sunk' : P.phase(g, b).state,
+              vec([b.vx, b.vy, b.vz]),
+              vec([b.wx, b.wy, b.wz]),
+              b.z.toFixed(2)
+            ].join(' | ')
+          )
+          .join('\n');
+      $('events').textContent =
+        '事件 / 球 / 速度变化 mm/s / 接触组动能 J\n' +
+        events
+          .slice(-15)
+          .reverse()
+          .map(
+            (e) =>
+              e.type +
+              ' ' +
+              e.id +
+              ' ' +
+              (e.other ?? '') +
+              ' ' +
+              vec(e.before?.speed) +
+              ' → ' +
+              vec(e.speed) +
+              '  ' +
+              (e.before?.energy.toFixed(5) ?? '') +
+              ' → ' +
+              (e.energy?.toFixed(5) ?? '')
+          )
+          .join('\n');
+      requestAnimationFrame(draw);
+    }
+    reset();
+    requestAnimationFrame(draw);
+  </script>
+</html>

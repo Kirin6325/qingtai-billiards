@@ -84,7 +84,7 @@
 
     ctx.lineJoin = 'round';
     ctx.lineCap = 'butt';
-    for (const {path, outwardX, outwardY} of g.cushions) {
+    for (const {path, shapes, outwardX, outwardY} of g.cushions) {
       const backEdge = width => path.slice().reverse().map(([x, y], i) => {
         const end = Math.min(i, path.length - 1 - i);
         const offset = width * (.28 + .72 * Math.min(1, end / 10));
@@ -98,7 +98,12 @@
       follow(ctx, path.concat(bevel), true);
       ctx.fillStyle = pool ? '#39755a' : '#408457';
       ctx.fill();
-      follow(ctx, path);
+      ctx.beginPath();
+      ctx.moveTo(...path[0]);
+      for (const s of shapes) {
+        if (s.radius) ctx.arc(s.cx,s.cy,s.radius,s.start,s.end,s.ccw);
+        else ctx.lineTo(s.u,s.v);
+      }
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#afd5a85e';
       ctx.stroke();
@@ -299,9 +304,14 @@
     return {draw, drawShadow};
   }
 
+  let lastGuide;
   function drawAim(ctx, g, balls, {angle, power, side, top, isLegal}) {
     const cue = balls[0];
-    const hit = ray(g, balls, angle, side, top, power);
+    const key = [angle,side,top,power,...balls.map(b=>[b.id,b.x,b.y,b.z,b.sunk].join(','))].join('|');
+    if (g !== lastGuide?.g || key !== lastGuide.key) {
+      lastGuide = {g,key,hit:ray(g, balls, angle, side, top, power)};
+    }
+    const hit = lastGuide.hit;
     ctx.save();
     ctx.strokeStyle = '#fff4d1a1';
     ctx.lineWidth = 3.8;
@@ -320,7 +330,7 @@
         ctx.lineWidth = 4.2;
         ctx.beginPath();
         ctx.moveTo(hit.x, hit.y);
-        ctx.lineTo(exit.x, exit.y);
+        for (const point of exit.points) ctx.lineTo(...point);
         ctx.stroke();
         ctx.setLineDash([]);
       }

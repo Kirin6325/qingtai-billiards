@@ -80,6 +80,11 @@ def build(args):
 
     files = {'version.txt': f'qingtai-hot-v1\n{native_code}\n{args.version}\n'.encode(), 'notes.txt': notes.encode()}
     files.update({name: (ROOT / 'app/assets' / name).read_bytes() for name in ASSETS})
+    # Guests load the exact asset set served by the host, including this identifier.
+    marker = f"'/{native_version}'".encode()
+    if files['game.js'].count(marker) != 1:
+        raise ValueError('Check the LAN version marker in game.js against the APK version.')
+    files['game.js'] = files['game.js'].replace(marker, f"'/{args.version}'".encode())
     with tempfile.TemporaryDirectory(prefix='qingtai-hot-') as temporary:
         payload = Path(temporary) / 'payload.zip'
         payload.write_bytes(archive(files))

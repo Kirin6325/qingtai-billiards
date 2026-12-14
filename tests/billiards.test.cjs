@@ -243,9 +243,12 @@ test('a rolling ball uses the same cushion profile as the guide and bank angle c
     cue.wz = spin;
     const shot = R.begin(R.newState('pool', true), [cue], 'pool');
     const expected = P.ray(g, [cue], -Math.PI / 2, 0);
+    // Compare at TOI. The remainder of the slice is now integrated after rebound.
+    let contact;
+    shot.observe = e => { if (e.type === 'rail') contact = e.y; };
     for (let tick = 0; tick < 80 && cue.vy < 0; tick++) P.step(g, [cue], shot);
     assert.ok(cue.vy > 0);
-    assert.ok(Math.abs(cue.y - expected.y) < 1);
+    assert.ok(Math.abs(contact - expected.y) < 1e-8);
     return cue.vx;
   }
   assert.ok(rebound(-65) * rebound(65) < 0);
