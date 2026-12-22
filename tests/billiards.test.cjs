@@ -11,7 +11,7 @@ function roll(g, ball, vx, vy) {
   Object.assign(ball, {vx, vy, wx: -vy / g.r, wy: vx / g.r});
 }
 
-function play(g, balls, shot, limit = 2400) {
+function play(g, balls, shot, limit = 8 * P.HZ) {
   for (let tick = 0; tick < limit; tick++) if (!P.step(g, balls, shot)) return;
   assert.fail('The shot did not settle');
 }
@@ -133,7 +133,7 @@ for (const mode of ['pool', 'snooker']) {
         roll(g, ball, -speed * p.inwardX, -speed * p.inwardY);
         const shot = R.begin(R.newState(mode, true), [ball], mode);
         let droppedBeforePot = false;
-        for (let tick = 0; tick < 300 && !ball.sunk; tick++) {
+        for (let tick = 0; tick < P.HZ && !ball.sunk; tick++) {
           P.step(g, [ball], shot);
           if (ball.z < g.r && !ball.sunk) droppedBeforePot = true;
         }
@@ -160,7 +160,7 @@ for (const mode of ['pool', 'snooker']) {
         assert.ok(jaw.distance < 190);
         roll(g, cue, dx * 900, dy * 900);
         const shot = {...R.begin(R.newState(mode, true), [cue], mode), first: 1};
-        for (let tick = 0; tick < 100 && !shot.railAfterContact; tick++) P.step(g, [cue], shot);
+        for (let tick = 0; tick < P.HZ / 3 && !shot.railAfterContact; tick++) P.step(g, [cue], shot);
         assert.ok(shot.railAfterContact);
         assert.ok(Math.hypot(cue.x - jaw.x, cue.y - jaw.y) < 3);
         assert.equal(cue.pocket, -1);
@@ -218,7 +218,7 @@ test('a rolling sphere turns by distance over radius around the axis across its 
     const b = P.ball(g, 0, 1200, 450);
     roll(g, b, vx, vy);
     const shot = R.begin(R.newState('pool', true), [b], 'pool');
-    for (let i = 0; i < 18; i++) P.step(g, [b], shot);
+    for (let i = 0; i < .06 * P.HZ; i++) P.step(g, [b], shot);
     const halfAngle = Math.hypot(b.x - 1200, b.y - 450) / (2 * g.r);
     const speed = Math.hypot(vx, vy);
     const expected = [-vy / speed * Math.sin(halfAngle), vx / speed * Math.sin(halfAngle), 0, Math.cos(halfAngle)];
@@ -254,7 +254,7 @@ test('a rolling ball uses the same cushion profile as the guide and bank angle c
     // Compare at TOI. The remainder of the slice is now integrated after rebound.
     let contact;
     shot.observe = e => { if (e.type === 'rail') contact = e.y; };
-    for (let tick = 0; tick < 80 && cue.vy < 0; tick++) P.step(g, [cue], shot);
+    for (let tick = 0; tick < P.HZ * 4 / 15 && cue.vy < 0; tick++) P.step(g, [cue], shot);
     assert.ok(cue.vy > 0);
     assert.ok(Math.abs(contact - expected.y) < 1e-8);
     return cue.vx;

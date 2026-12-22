@@ -19,9 +19,9 @@ for (const angle of [0,15,30,60,85]) {
 }
 const a=P.ball(g,0,400,600),roll=[];
 a.vx=900; a.wz=9;
-for (let i=1;i<=1500;i++) {
+for (let i=1;i<=5*P.HZ;i++) {
   P.step(g,[a],{});
-  if ([30,150,450,1500].includes(i)) roll.push([a.x/1000,a.vx/1000,a.wy,a.wz]);
+  if ([.1,.5,1.5,5].includes(i/P.HZ)) roll.push([a.x/1000,a.vx/1000,a.wy,a.wz]);
 }
 console.log(JSON.stringify({samples,roll}));
 """]))

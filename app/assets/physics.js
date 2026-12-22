@@ -1,7 +1,8 @@
 'use strict';
 
 (() => {
-  const STEP = 1 / 300;
+  const HZ = 1200;
+  const STEP = 1 / HZ;
   const MAX_SPIN = 0.78;
   const GRAVITY = 9810;
   const BALL_RESTITUTION = 0.94;
@@ -396,13 +397,16 @@
   }
 
   // mm, s, radians. Constant acceleration up to the first change of constraint.
-  function phase(g, b) {
+  function phase(g, b, m = {}) {
     const r = g.r;
-    const m = { ax: 0, ay: 0, az: 0, alphaX: 0, alphaY: 0, end: Infinity, state: 'rest', reach: 0 };
+    m.ax = m.ay = m.az = m.alphaX = m.alphaY = m.reach = 0;
+    m.end = Infinity;
+    m.state = 'rest';
     if (b.over >= 0 || b.pocket >= 0 || b.z !== r || b.vz !== 0 || !isCloth(g, b.x, b.y)) {
       m.state = 'flight';
       m.az = -GRAVITY;
     } else {
+      if (!(b.vx || b.vy || b.wx || b.wy || b.wz)) return m;
       const sx = b.vx - r * b.wy,
         sy = b.vy + r * b.wx;
       const slip = Math.hypot(sx, sy),
@@ -946,17 +950,24 @@
 
   // Resolve the earliest contact, invalidate the remaining candidates and
   // re-evaluate touching neighbours at the same instant before advancing.
+  const phaseBuffers = new WeakMap();
   function simulate(g, balls, shot, dt, stopAtContact = false) {
+    // Per-scene storage keeps live state and the developer preview independent.
+    let phases = phaseBuffers.get(balls);
+    if (!phases) {
+      phases = [];
+      phaseBuffers.set(balls, phases);
+    }
+    phases.length = balls.length;
     let remaining = dt,
       simultaneous = 0;
     while (remaining > 1e-12) {
       let horizon = remaining;
-      const phases = balls.map((b) => {
-        if (b.sunk) return null;
-        const m = phase(g, b);
-        horizon = Math.min(horizon, m.end);
-        return m;
-      });
+      for (let i = 0; i < balls.length; i++) {
+        const b = balls[i];
+        phases[i] = b.sunk ? null : phase(g, b, phases[i] || {});
+        if (phases[i]) horizon = Math.min(horizon, phases[i].end);
+      }
       if (balls.length > 1) horizon = supportPairs(g, balls, phases, horizon);
       const e = firstEvent(g, balls, phases, horizon);
       const t = e ? e.t : horizon;
@@ -1073,7 +1084,7 @@
       ux = 0,
       uy = 0,
       clipped = false;
-    for (let i = 0; i < 300 && travel < length; i++) {
+    for (let i = 0; i < HZ && travel < length; i++) {
       const speed = Math.hypot(probe.vx, probe.vy);
       if (speed < 1e-8) break;
       ux = probe.vx / speed;
@@ -1112,7 +1123,7 @@
     const outgoing = cloned.filter((b) => b !== obj);
     const points = [];
     let distance = 0;
-    for (let i = 0; i < 240 && distance < 10 * g.r; i++) {
+    for (let i = 0; i < 0.8 * HZ && distance < 10 * g.r; i++) {
       const x = cue.x,
         y = cue.y;
       const next = simulate(g, outgoing, shot, STEP, true);
@@ -1120,7 +1131,7 @@
       if (ds > 0) {
         const k = Math.min(1, (10 * g.r - distance) / ds);
         distance += k * ds;
-        if (i % 3 === 0 || k < 1 || next) points.push([x + (cue.x - x) * k, y + (cue.y - y) * k]);
+        if (i % (HZ / 100) === 0 || k < 1 || next) points.push([x + (cue.x - x) * k, y + (cue.y - y) * k]);
       }
       if (next || (!ds && !cue.wx && !cue.wy)) break;
     }
@@ -1135,6 +1146,7 @@
     ENGINE: 2,
     energy,
     phase,
+    HZ,
     STEP,
     MAX_SPIN,
     COLORS,

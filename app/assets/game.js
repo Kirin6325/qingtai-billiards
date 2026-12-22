@@ -21,7 +21,7 @@
   const shotDuration = 30_000;
   const pauseCooldown = 30_000;
   const aimInterval = 50;
-  const wireVersion = '2/' + P.ENGINE + '/0.9.0';
+  const wireVersion = '2/' + P.ENGINE + '/0.10.0';
   let frameInterval = 34;
   const meter = new URLSearchParams(location.search).get('debug') === 'physics' ? document.createElement('output') : null;
   let meterTime = 0, renders = 0, frames = 0, cpu = 0;
@@ -527,9 +527,11 @@
     if (shot && !frozen) {
       const started = meter && performance.now();
       const removed = shot.potted.length + shot.offTable.length;
-      accumulator += elapsed;
-      while (accumulator >= P.STEP && shot) {
-        accumulator -= P.STEP;
+      // Accumulate fractional ticks, independent of display cadence.
+      accumulator += elapsed * P.HZ;
+      // rAF timestamps contain fractional milliseconds. Tolerate rounding at a tick boundary.
+      while (accumulator >= 1 - 1e-8 && shot) {
+        accumulator -= 1;
         if (!P.step(geometry, balls, shot)) {
           const oldTurn = rules.turn;
           R.finish(geometry, rules, balls, shot, session === 'practice');

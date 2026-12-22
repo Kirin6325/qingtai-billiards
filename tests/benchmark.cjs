@@ -24,7 +24,7 @@ for (const mode of ['pool', 'snooker']) {
       if (e.type === 'ball' && state.contact === undefined) state.contact = e.x;
     };
     P.strike(g, balls[0], 0, 1, 0, 0);
-    for (let j = 0; j < 50 && state.first === null; j++) P.step(g, balls, state);
+    for (let j = 0; j < 1 / (6 * P.STEP) && state.first === null; j++) P.step(g, balls, state);
     if (state.first === null) missed++;
     else errors.push(Math.abs((state.contact ?? balls[0].x) - hit.x));
   }
@@ -41,7 +41,7 @@ for (const mode of ['pool', 'snooker']) {
     const state = shot();
     const start = performance.now();
     P.strike(g, balls[0], Math.atan2(balls[1].y - balls[0].y, balls[1].x - balls[0].x), 1, 0, 0);
-    for (let j = 0; j < 300; j++) P.step(g, balls, state);
+    for (let j = 0; j < Math.round(1 / P.STEP); j++) P.step(g, balls, state);
     rackTimes.push(performance.now() - start);
   }
   const percentile = (a, p) => a.sort((x, y) => x - y)[Math.floor(p * a.length)];

@@ -20,7 +20,7 @@ test('440 shots: first event or stopping point agrees with shadow shot', () => {
       P.strike(g, a, ...args);
       let contact;
       let shot = { first: null, potted: [], offTable: [], observe: (e) => (contact ??= e) };
-      for (let j = 0; j < 4200 && !contact && P.step(g, bs, shot); j++);
+      for (let j = 0; j < 14 * P.HZ && !contact && P.step(g, bs, shot); j++);
       let gap = Math.hypot(h.x - (contact?.x ?? a.x), h.y - (contact?.y ?? a.y));
       worst = Math.max(worst, gap);
       if (gap > 1e-6 || !!h.target !== (contact?.type === 'ball')) {
@@ -59,7 +59,7 @@ test('pocket matrix: both tables, all mouths, 5 angles, 4 speeds and 7 offsets',
                 }
               };
             let j = 0;
-            while (j++ < 1500 && P.step(g, [b], st) && !st.degenerate);
+            while (j++ < 5 * P.HZ && P.step(g, [b], st) && !st.degenerate);
             let name = st.degenerate
               ? 'stall'
               : st.offTable.length
@@ -93,7 +93,7 @@ for (const mode of ['pool', 'snooker']) {
       b.wx = -b.vy / g.r;
       b.wy = b.vx / g.r;
       const s = state();
-      for (let i = 0; i < 300 && P.step(g, [b], s); i++);
+      for (let i = 0; i < P.HZ && P.step(g, [b], s); i++);
       assert.equal(b.z, g.r);
       assert.ok(!b.sunk && !b.vx && !b.vy);
       assert.ok(Math.abs(Math.hypot(b.x - p.mouthX, b.y - p.mouthY) - (p.shelf - 1)) < 1e-7);
@@ -126,7 +126,7 @@ for (const mode of ['pool', 'snooker']) {
       let first;
       const s = { ...state(), observe: (e) => (first ??= e) };
       P.strike(g, a, 0, 1, 0, 0);
-      for (let j = 0; j < 50 && !first; j++) P.step(g, [a, b], s);
+      for (let j = 0; j < P.HZ / 6 && !first; j++) P.step(g, [a, b], s);
       assert.equal(s.first, 1);
       assert.ok(Math.abs(first.x - x + Math.sqrt(4 * g.r * g.r - y * y)) < 1e-6);
       assert.ok(first.energy <= first.before.energy + 1e-10);
@@ -140,7 +140,7 @@ for (const mode of ['pool', 'snooker']) {
       let steps = 0,
         moving = true;
       for (let frame = 1; moving && frame <= hz * 20; frame++) {
-        while (moving && steps < Math.floor((frame * 300) / hz)) {
+        while (moving && steps < Math.floor((frame * P.HZ) / hz)) {
           moving = P.step(g, balls, s);
           steps++;
         }
@@ -158,12 +158,12 @@ test('scratch, restore and strike again without stale lip state', () => {
     b = P.ball(g, 0, g.w / 2, 200),
     s = state();
   P.strike(g, b, -Math.PI / 2, 0.4, 0, 0);
-  for (let i = 0; i < 800 && P.step(g, [b], s); i++);
+  for (let i = 0; i < P.HZ * 8 / 3 && P.step(g, [b], s); i++);
   assert.deepEqual(s.potted, [0]);
   P.restoreCue(g, [b], 'table');
   assert.equal(b.over, -1);
   P.strike(g, b, Math.PI, 0.3, 0, 0);
-  for (let i = 0; i < 150 && P.step(g, [b], s); i++);
+  for (let i = 0; i < P.HZ / 2 && P.step(g, [b], s); i++);
   assert.equal(b.z, g.r);
   assert.equal(b.sunk, false);
 });

@@ -26,7 +26,7 @@ test('120 full-power breaks with varying side and top spin stay bounded', () => 
       };
       P.strike(g, cue, a + 0.04 * Math.sin(i), 1, 0.5 * Math.cos(i), 0.56 * Math.sin(i), true);
       let j = 0;
-      while (j++ < 5400 && P.step(g, bs, st) && !st.degenerate) {
+      while (j++ < 18 * P.HZ && P.step(g, bs, st) && !st.degenerate) {
         for (let k = 0; k < bs.length; k++)
           for (let l = 0; l < k; l++) {
             const a = bs[k],
@@ -36,7 +36,7 @@ test('120 full-power breaks with varying side and top spin stay bounded', () => 
             if (d < 4 * g.r ** 2) maxOverlap = Math.max(maxOverlap, 2 * g.r - Math.sqrt(d));
           }
       }
-      if (j >= 5400 || st.degenerate) stalls++;
+      if (j >= 18 * P.HZ || st.degenerate) stalls++;
       if (bs.some((b) => !Number.isFinite(b.x + b.y + b.z))) bad++;
       off += st.offTable.length;
       total++;
@@ -64,8 +64,8 @@ test('centered and near-centered full breaks distribute the impulse through the 
       assert.ok(Math.abs(balls.reduce((sum, b) => sum + b.vx, 0) - e.before.speed[0]) < 1e-6);
     };
     let tick = 0;
-    while (tick++ < 5400 && P.step(g, balls, shot));
-    assert.ok(tick < 5400 && !shot.degenerate && sampled && incident < -8000);
+    while (tick++ < 18 * P.HZ && P.step(g, balls, shot));
+    assert.ok(tick < 18 * P.HZ && !shot.degenerate && sampled && incident < -8000);
     assert.equal(shot.first, 1);
     assert.equal(shot.offTable.length, 0);
     const spread = balls.filter((b, i) => i > 0 && Math.hypot(b.x - start[i].x, b.y - start[i].y) > 200);

@@ -11,6 +11,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.View;
 import android.view.Window;
@@ -310,9 +311,39 @@ public final class MainActivity extends Activity {
             | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
 
+    // Request high refresh only for this activity. Never switch resolution
+    // or change the system-wide refresh setting.
+    private void requestGameRefreshRate() {
+        if (web == null) return;
+        Display display = web.getDisplay();
+        if (display == null) return;
+        Display.Mode current = display.getMode();
+        Display.Mode best = current;
+        for (Display.Mode mode : display.getSupportedModes()) {
+            if (mode.getPhysicalWidth() != current.getPhysicalWidth()
+                || mode.getPhysicalHeight() != current.getPhysicalHeight()) continue;
+            float hz = mode.getRefreshRate();
+            if (hz > best.getRefreshRate() && (best.getRefreshRate() < 119.5f || hz <= 120.5f)) best = mode;
+            else if (best.getRefreshRate() > 120.5f && hz >= 119.5f && hz < best.getRefreshRate()) best = mode;
+        }
+        Window window = getWindow();
+        WindowManager.LayoutParams params = window.getAttributes();
+        // On modern Android the system chooses a compatible mode. Older
+        // releases require an actual supported rate and display mode.
+        float rate = Build.VERSION.SDK_INT >= 34 ? 120f : best.getRefreshRate();
+        int modeId = Build.VERSION.SDK_INT >= 30 ? 0 : best.getModeId();
+        if (params.preferredRefreshRate != rate || params.preferredDisplayModeId != modeId) {
+            params.preferredRefreshRate = rate;
+            params.preferredDisplayModeId = modeId;
+            window.setAttributes(params);
+        }
+        if (Build.VERSION.SDK_INT >= 35) web.setRequestedFrameRate(rate);
+    }
+
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused) {
+            requestGameRefreshRate();
             hideSystemBars();
             if (hotUpdates != null && web != null) maybeShowUpdates();
         }
@@ -321,6 +352,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        requestGameRefreshRate();
         hideSystemBars();
         updater.onForeground();
         hotUpdates.check(false);
