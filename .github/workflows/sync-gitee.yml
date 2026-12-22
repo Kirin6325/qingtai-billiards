@@ -49,11 +49,18 @@ jobs:
           chmod 700 "$askpass"
           export GIT_ASKPASS="$askpass"
           destination=https://gitee.com/gsn6325/qingtai-billiards.git
-          if ! git -c credential.helper= push "$destination" HEAD:refs/heads/main; then
-            git -c credential.helper= fetch "$destination" refs/heads/main
+          mirror_git() {
+            for attempt in 1 2 3 4; do
+              timeout 22s git -c credential.helper= -c http.version=HTTP/1.1 "$@" && return 0
+              sleep "$attempt"
+            done
+            return 1
+          }
+          if ! mirror_git push "$destination" HEAD:refs/heads/main; then
+            mirror_git fetch "$destination" refs/heads/main
             git merge-base --is-ancestor HEAD FETCH_HEAD
           fi
-          git -c credential.helper= push "$destination" --tags
+          mirror_git push "$destination" --tags
       - name: Sync release APK and checksum
         if: github.event_name != 'push'
         env:
