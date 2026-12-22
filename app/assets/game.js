@@ -518,8 +518,10 @@
     dirty = true;
   }
 
+  // Carry short foreground stalls across frames without simulating background time.
+  document.addEventListener('visibilitychange', () => { previousTime = performance.now(); });
   function chartFrame(now) {
-    const elapsed = Math.min(.05, (now - previousTime) / 1000);
+    const elapsed = Math.max(0, (now - previousTime) / 1000);
     previousTime = now;
     syncClock(now);
     drawClock(now);
@@ -528,9 +530,10 @@
       const started = meter && performance.now();
       const removed = shot.potted.length + shot.offTable.length;
       // Accumulate fractional ticks, independent of display cadence.
-      accumulator += elapsed * P.HZ;
+      accumulator = Math.min(P.HZ / 4, accumulator + elapsed * P.HZ);
+      let budget = P.HZ / 20;
       // rAF timestamps contain fractional milliseconds. Tolerate rounding at a tick boundary.
-      while (accumulator >= 1 - 1e-8 && shot) {
+      while (accumulator >= 1 - 1e-8 && shot && budget-- > 0) {
         accumulator -= 1;
         if (!P.step(geometry, balls, shot)) {
           const oldTurn = rules.turn;

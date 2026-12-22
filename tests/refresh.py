@@ -9,7 +9,7 @@ with sync_playwright() as p:
     browser = p.chromium.launch(headless=True, executable_path=executable)
     for mode in ["pool","snooker"]:
         results = []
-        for hz in [60, 90, 120, 144]:
+        for hz, stall in [(60,0), (90,0), (120,0), (144,0), (120,11)]:
             page = browser.new_page(viewport={"width":1280,"height":720})
             page.add_init_script("""const raf = window.requestAnimationFrame.bind(window);
             window.requestAnimationFrame = fn => {
@@ -19,7 +19,7 @@ with sync_playwright() as p:
             page.goto(Path("app/assets/index.html").resolve().as_uri())
             page.locator("[data-session=practice]").click()
             page.locator("[data-mode="+mode+"]").click()
-            result = page.evaluate("""hz => {
+            result = page.evaluate("""([hz, stall]) => {
               const start = performance.now();
               frame(start);
               const power = document.getElementById("power");
@@ -34,14 +34,15 @@ with sync_playwright() as p:
               document.getElementById("shoot").click();
               const times=[];
               for(let i=1;i<=hz;i++){
+                if (i > 30 && i <= 30 + stall) continue;
                 const t=performance.now();
                 frame(start+1000*i/hz);
                 times.push(performance.now()-t);
               }
-              return {ticks,draws,balls,p95:times.sort((a,b)=>a-b)[Math.floor(.95*hz)]};
-            }""",hz)
+              return {ticks,draws,balls,p95:times.sort((a,b)=>a-b)[Math.floor(.95*times.length)]};
+            }""",[hz,stall])
             print(mode,hz,result["draws"],"draws",result["ticks"],"steps, JS p95 ms",round(result["p95"],3))
-            assert result["draws"] == hz and result["ticks"] == 1200
+            assert result["draws"] == hz-stall and result["ticks"] == 1200
             results.append(result["balls"])
             page.close()
         assert all(balls == results[0] for balls in results)
