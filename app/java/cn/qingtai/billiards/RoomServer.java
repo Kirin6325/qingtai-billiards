@@ -35,6 +35,7 @@ final class RoomServer implements Closeable {
     private final Thread acceptThread;
     private final ThreadPoolExecutor clients = new ThreadPoolExecutor(3, 3, 0, TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(12));
+    private volatile Socket stream;
     private volatile byte[] snapshot = EMPTY;
     private String guest;
     private long lastSeen;
@@ -55,7 +56,7 @@ final class RoomServer implements Closeable {
         acceptThread.start();
     }
 
-    void publish(String value) { snapshot = utf8(value); }
+    synchronized void publish(String value) { snapshot = utf8(value); notifyAll(); }
 
     private void acceptClients() {
         while (!listenerSocket.isClosed()) {
@@ -87,7 +88,7 @@ final class RoomServer implements Closeable {
             int length = 0;
             String key = "";
             String joinCode = "";
-            String protocol = "";
+            String protocol = "", upgrade = "", nonce = "", channel = "", origin = "", host = "", version = "";
             boolean endHeaders = false;
             for (int i = 0; i < 40; i++) {
                 String header = line(input);
@@ -96,6 +97,12 @@ final class RoomServer implements Closeable {
                 if (split < 0) return;
                 String name = header.substring(0, split).toLowerCase(Locale.ROOT);
                 String value = header.substring(split + 1).trim();
+                if (name.equals("upgrade")) upgrade = value;
+                if (name.equals("origin")) origin = value;
+                if (name.equals("host")) host = value;
+                if (name.equals("sec-websocket-version")) version = value;
+                if (name.equals("sec-websocket-key")) nonce = value;
+                if (name.equals("sec-websocket-protocol")) channel = value;
                 if (name.equals("x-cue-protocol")) protocol = value;
                 if (name.equals("x-room-key")) key = value;
                 if (name.equals("x-room-code")) joinCode = value;
@@ -109,7 +116,18 @@ final class RoomServer implements Closeable {
                 serveAsset(output, path);
                 return;
             }
-            if (!protocol.equals("2/2/" + listener.gameVersion())) {
+            if (method.equals("GET") && path.equals("/room/live")) {
+                String prefix = "cue.3.3." + listener.gameVersion() + ".";
+                if (!upgrade.equalsIgnoreCase("websocket") || !version.equals("13") ||
+                    !origin.equals("http://" + host) || !nonce.matches("[A-Za-z0-9+/]{22}==") ||
+                    !channel.startsWith(prefix) || !authorize(channel.substring(prefix.length()))) {
+                    reply(output, "403 Forbidden", "text/plain", EMPTY);
+                    return;
+                }
+                live(connection, input, output, nonce, channel, channel.substring(prefix.length()));
+                return;
+            }
+            if (!protocol.equals("3/3/" + listener.gameVersion())) {
                 reply(output, "426 Upgrade Required", "text/plain", EMPTY);
                 return;
             }
@@ -141,6 +159,102 @@ final class RoomServer implements Closeable {
             }
         } catch (IOException | NumberFormatException closedConnection) {
             // A client can be suspended, leave Wi-Fi, or cancel an in-flight request.
+        }
+    }
+
+    // RFC 6455, no compression. The game sends short unfragmented text commands.
+    private static String acceptKey(String nonce) throws IOException {
+        byte[] hash;
+        try {
+            hash = java.security.MessageDigest.getInstance("SHA-1")
+                .digest(utf8(nonce + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
+        // java.util.Base64 requires API 26. The handshake digest is exactly 20 bytes.
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        StringBuilder encoded = new StringBuilder();
+        int bits = 0, count = 0;
+        for (byte b : hash) {
+            bits = (bits << 8) | (b & 255);
+            count += 8;
+            while (count >= 6) {
+                count -= 6;
+                encoded.append(alphabet.charAt((bits >>> count) & 63));
+            }
+        }
+        return encoded.append(alphabet.charAt((bits << 2) & 63)).append('=').toString();
+    }
+
+    private static void send(OutputStream out, int opcode, byte[] body) throws IOException {
+        synchronized (out) {
+            out.write(128 | opcode);
+            if (body.length >= 126) {
+                out.write(126);
+                out.write(body.length >>> 8);
+            }
+            out.write(body.length);
+            out.write(body);
+            out.flush();
+        }
+    }
+
+    private synchronized void dropStream() {
+        Socket old = stream;
+        stream = null;
+        notifyAll();
+        if (old != null) try { old.close(); } catch (IOException ignored) {}
+    }
+
+    private void live(Socket socket, InputStream in, OutputStream out, String nonce, String channel, String token) throws IOException {
+        socket.setTcpNoDelay(true);
+        socket.setSoTimeout(6500);
+        synchronized (this) {
+            if (!authorize(token) || listenerSocket.isClosed()) return;
+            dropStream();
+            stream = socket;
+        }
+        try {
+            out.write(utf8("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                + "Sec-WebSocket-Accept: " + acceptKey(nonce) + "\r\nSec-WebSocket-Protocol: " + channel + "\r\n\r\n"));
+            // Coalesce snapshots while blocked on a slow guest. Never block the WebView.
+            Thread writer = new Thread(() -> {
+                byte[] sent = EMPTY;
+                try {
+                    while (stream == socket) {
+                        synchronized (this) {
+                            while (sent == snapshot && stream == socket) wait(1000);
+                            if (stream != socket) return;
+                            sent = snapshot;
+                        }
+                        send(out, 1, sent);
+                    }
+                } catch (IOException | InterruptedException ended) {
+                    try { socket.close(); } catch (IOException ignored) {}
+                }
+            }, "cue-stream");
+            writer.start();
+            java.io.DataInputStream data = new java.io.DataInputStream(in);
+            while (stream == socket) {
+                int op = data.readUnsignedByte(), n = data.readUnsignedByte();
+                if ((n & 128) == 0 || (op != 129 && op != 136 && op != 137 && op != 138)) return;
+                n &= 127;
+                if (n == 127 || (op != 129 && n > 125)) return;
+                if (n == 126) n = data.readUnsignedShort();
+                if (n > 2048) return;
+                byte[] mask = new byte[4], body = new byte[n];
+                data.readFully(mask);
+                data.readFully(body);
+                for (int i=0;i<n;i++) body[i] ^= mask[i%4];
+                if (stream != socket || !authorize(token)) return;
+                if (op == 136) { send(out, 8, body); return; }
+                if (op == 137) send(out, 10, body);
+                if (op == 129) {
+                    String action = new String(body, StandardCharsets.UTF_8);
+                    if (action.startsWith("ping:")) send(out, 1, body);
+                    else listener.event("action", action);
+                }
+            }
+        } finally {
+            synchronized (this) { if (stream == socket) dropStream(); }
         }
     }
 
@@ -204,6 +318,7 @@ final class RoomServer implements Closeable {
     }
 
     private void clearGuest() {
+        dropStream();
         guest = null;
         listener.event("disconnected", "");
     }
@@ -229,6 +344,7 @@ final class RoomServer implements Closeable {
 
     @Override public void close() {
         try { listenerSocket.close(); } catch (IOException ignored) { }
+        dropStream();
         clients.shutdown();
     }
 }

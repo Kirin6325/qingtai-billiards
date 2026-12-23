@@ -305,7 +305,13 @@
   }
 
   let lastGuide;
-  function drawAim(ctx, g, balls, {angle, power, side, isLegal}) {
+  function drawAim(ctx, g, balls, {angle, power, side, isLegal, gap, fade, x, y}) {
+    if (fade !== undefined) {
+      ctx.save();
+      ctx.globalAlpha = 1 - fade;
+      drawStick(ctx,g,{x,y},angle,-36*fade);
+      return;
+    }
     const cue = balls[0];
     const key = [angle,side,...balls.map(b=>[b.id,b.x,b.y,b.z,b.sunk].join(','))].join('|');
     if (g !== lastGuide?.g || key !== lastGuide.key) {
@@ -355,9 +361,12 @@
       }
       ctx.stroke();
     }
+    drawStick(ctx,g,cue,angle,gap ?? 19 + power * 140);
+  }
+  function drawStick(ctx,g,cue,angle,gap) {
     ctx.translate(cue.x, cue.y);
     ctx.rotate(angle);
-    const tip = -g.r - 19 - power * 48;
+    const tip = -g.r - 3 - gap;
     const tail = tip - g.w * .22;
     const shaft = ctx.createLinearGradient(0, -10, 0, 10);
     shaft.addColorStop(0, '#805133');
@@ -374,7 +383,140 @@
     ctx.restore();
   }
 
+  // One instanced quad per sphere. Pocket masks remain in the table's 2D path.
+  function spheres(canvas, invalidate) {
+    if (!canvas.closest('.table-stage') || new URLSearchParams(location.search).get('renderer') === 'canvas') return null;
+    const overlay = document.createElement('canvas');
+    overlay.style.pointerEvents = 'none';
+    const gl = overlay.getContext('webgl2',{alpha:true,antialias:false,depth:false});
+    if (!gl) return null;
+    function shader(type,source) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s,'#version 300 es\nprecision highp float;\n'+source);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+      return s;
+    }
+    const program = gl.createProgram();
+    gl.attachShader(program,shader(gl.VERTEX_SHADER,`
+      layout(location=0) in vec4 sphere;
+      layout(location=1) in vec4 quat;
+      layout(location=2) in vec4 pigment;
+      uniform vec2 size;
+      out vec2 uv;
+      flat out vec4 q;
+      flat out vec4 color;
+      flat out float blur;
+      void main(){
+        uv=vec2(gl_VertexID & 1,gl_VertexID >> 1)*2.-1.;
+        uv*=1.+1./sphere.z;
+        gl_Position=vec4(((sphere.xy+uv*sphere.z)/size*2.-1.)*vec2(1.,-1.),0.,1.);
+        q=quat; color=pigment; blur=sphere.w;
+      }`));
+    gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`
+      in vec2 uv;
+      flat in vec4 q;
+      flat in vec4 color;
+      flat in float blur;
+      uniform sampler2D atlas;
+      out vec4 pixel;
+      float edge(float x,float limit){
+        float w=max(.0001,fwidth(x)*.55);
+        return smoothstep(limit-w,limit+w,x);
+      }
+      void main(){
+        float r=length(uv);
+        float alpha=1.-edge(r,1.);
+        vec3 n=vec3(uv/max(1.,r),sqrt(max(0.,1.-r*r)));
+        vec3 p=n+2.*cross(q.xyz,cross(q.xyz,n)-q.w*n);
+        vec3 c=color.rgb;
+        float id=color.a;
+        if(id>8.) c=mix(c,vec3(240,232,210),mix(edge(abs(p.y),.52),.48,blur));
+        if(id>0.){
+          vec2 st=vec2(sign(p.z)*p.x,p.y)/.86+.5;
+          float ink=texture(atlas,(vec2(id,0.)+clamp(st,.003,.997))/vec2(16.,1.)).a;
+          c=mix(c,mix(vec3(246,238,216),vec3(48,46,42),ink),edge(abs(p.z),.88)*(1.-blur));
+        } else if(id==0.){
+          c=mix(c,vec3(176,53,48),edge(max(max(abs(p.x),abs(p.y)),abs(p.z)),.98)*(1.-blur));
+        } else c=mix(c,vec3(236,220,192),edge(abs(p.z),.982)*.47*(1.-blur));
+        float light=.49+.5*max(0.,dot(n,vec3(-.47,-.52,.713)));
+        float shine=90.*pow(max(0.,dot(n,vec3(-.27,-.30,.914))),45.);
+        pixel=vec4((c*light+shine)/255.,alpha);
+      }`));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+    gl.useProgram(program);
+    const size = gl.getUniformLocation(program,'size');
+    const atlas = makeTile(64);
+    atlas.width = 16*64;
+    const pen = atlas.getContext('2d');
+    pen.textAlign='center';
+    pen.textBaseline='middle';
+    for (let id=1;id<=15;id++) {
+      pen.font='bold '+(id<10?58:46)+'px sans-serif';
+      pen.fillText(String(id),id*64+32,34);
+    }
+    gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,atlas);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    const data = new Float32Array(32*12);
+    gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER,data.byteLength,gl.DYNAMIC_DRAW);
+    for (let i=0;i<3;i++) {
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i,4,gl.FLOAT,false,48,16*i);
+      gl.vertexAttribDivisor(i,1);
+    }
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+    const timer=gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    let query, gpuMs;
+    if (gl.getError() !== gl.NO_ERROR) return null;
+    overlay.addEventListener('webglcontextlost',invalidate);
+    canvas.after(overlay);
+    return {overlay,get gpuMs(){return gpuMs;},draw(g,balls,t,d) {
+      if (gl.isContextLost()) throw Error('context lost');
+      if (canvas.width!==overlay.width || canvas.height!==overlay.height) {
+        overlay.width=canvas.width;
+        overlay.height=canvas.height;
+        gl.viewport(0,0,overlay.width,overlay.height);
+        gl.uniform2f(size,overlay.width,overlay.height);
+      }
+      let k=0;
+      for (const b of balls) {
+        if (b.sunk || b.pocket>=0 || b.z<0) continue;
+        const id=typeof b.id==='number'?b.id:-1;
+        const rgb=parseInt(COLORS[id<0?b.id.split('-')[0]:id>8?id-8:id].slice(1),16);
+        data[k++]=(t.x+b.x*t.scale)*d;
+        data[k++]=(t.y+b.y*t.scale)*d;
+        data[k++]=g.r*t.scale*d;
+        data[k++]=CuePhysics.clamp(((b.spinSpeed??Math.hypot(b.wx,b.wy,b.wz))-33)/165,0,.7);
+        data.set(b.orientation,k); k+=4;
+        data[k++]=rgb>>16; data[k++]=rgb>>8&255; data[k++]=rgb&255; data[k++]=id;
+      }
+      if (timer && query && gl.getQueryParameter(query,gl.QUERY_RESULT_AVAILABLE)) {
+        if (!gl.getParameter(timer.GPU_DISJOINT_EXT)) gpuMs=gl.getQueryParameter(query,gl.QUERY_RESULT)/1e6;
+        gl.deleteQuery(query); query=null;
+      }
+      const measure=timer && !query;
+      if (measure) gl.beginQuery(timer.TIME_ELAPSED_EXT,query=gl.createQuery());
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.bufferSubData(gl.ARRAY_BUFFER,0,data,0,k);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,k/12);
+      if (measure) gl.endQuery(timer.TIME_ELAPSED_EXT);
+    }};
+  }
+
   function createView(canvas) {
+    let gpu;
+    function fallback() {
+      gpu?.overlay.remove();
+      gpu=null;
+      canvas.dataset.renderer='canvas';
+      canvas.dispatchEvent(new Event('rendererchange'));
+    }
+    try { gpu=spheres(canvas,fallback); } catch (_) { fallback(); }
+    canvas.dataset.renderer=gpu?'webgl2':'canvas';
     const layer = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     const bg = layer.getContext('2d');
@@ -398,7 +540,7 @@
       drawTable(bg, g);
     }
 
-    function draw(g, balls, aim, placement) {
+    function draw(g, balls, aim, placement, prediction) {
       layout(g);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -419,10 +561,29 @@
         ctx.stroke();
       }
       if (aim && !balls[0].sunk) drawAim(ctx, g, balls, aim);
+      if (prediction) {
+        ctx.save();
+        ctx.lineWidth=5;
+        prediction.forEach(({path,sunk},i)=>{
+          if (path.length<2) return;
+          ctx.strokeStyle=i?'#ffd585bf':'#95ffefdf';
+          follow(ctx,path);
+          ctx.stroke();
+          const [x,y]=path.at(-1);
+          ctx.beginPath();
+          ctx.arc(x,y,g.r,0,2*Math.PI);
+          if (sunk) {ctx.fillStyle='#ffd585aa';ctx.fill();}
+          else ctx.stroke();
+        });
+        ctx.restore();
+      }
       for (const b of balls) ballPainter.drawShadow(ctx, g, b);
       const elevated = balls.some(b => !b.sunk && b.z > g.r + .01);
       const drawOrder = elevated ? balls.slice().sort((a, b) => a.z - b.z) : balls;
-      for (const b of drawOrder) ballPainter.draw(ctx, g, b, density * transform.scale);
+      if (gpu) {
+        try { gpu.draw(g,drawOrder,transform,density); } catch (_) { fallback(); }
+      }
+      for (const b of drawOrder) if (!gpu || b.pocket>=0 || b.z<0) ballPainter.draw(ctx, g, b, density * transform.scale);
     }
 
     function point(event, g) {
@@ -432,7 +593,7 @@
         y: (event.clientY - rect.top - transform.y) / transform.scale};
     }
 
-    return {draw, point, touchRadius: () => 18 / transform.scale};
+    return {draw, point, get gpuMs(){return gpu?.gpuMs;}, touchRadius: () => 18 / transform.scale};
   }
 
   globalThis.createCueView = createView;

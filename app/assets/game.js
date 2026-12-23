@@ -21,9 +21,45 @@
   const shotDuration = 30_000;
   const pauseCooldown = 30_000;
   const aimInterval = 50;
-  const wireVersion = '2/' + P.ENGINE + '/0.10.0';
-  let frameInterval = 34;
+  const wireVersion = '3/' + P.ENGINE + '/0.11.0';
+  let frameInterval = 34, jitter=0, rtt=0, lastArrival=0, remoteTick=0, liveSocket, retryAt=0;
+  let contacts=[], remoteContacts=[], span=0, lastPing=0, lastPong=0;
+  function closeStream() {
+    const old=liveSocket;
+    liveSocket=null;
+    old?.close();
+  }
+  function openStream() {
+    if (!window.WebSocket || liveSocket || !connected || !guestToken || performance.now()<retryAt) return;
+    retryAt=performance.now()+3000;
+    let socket;
+    try {
+      socket=new WebSocket('ws://'+location.host+'/room/live','cue.'+wireVersion.replaceAll('/','.')+'.'+guestToken);
+    } catch (_) { return; }
+    liveSocket=socket;
+    lastPong=performance.now();
+    let opened=false;
+    socket.onopen=()=>{ opened=true; if (liveSocket===socket) lastPing=0; };
+    socket.onmessage=e=>{
+      if (liveSocket!==socket || !connected) return;
+      lastPong=performance.now();
+      if (e.data.startsWith('ping:')) { rtt=lastPong-Number(e.data.slice(5)); return; }
+      try { receiveFrame(JSON.parse(e.data)); } catch (_) { socket.close(); }
+    };
+    socket.onclose=()=>{
+      if (liveSocket!==socket) return;
+      liveSocket=null;
+      if (!opened) return;
+      lastArrival=0;
+      lastGuestAim=null;
+      interrupt();
+    };
+  }
+  function streamActive(){
+    return liveSocket?.readyState===1;
+  }
   const meter = new URLSearchParams(location.search).get('debug') === 'physics' ? document.createElement('output') : null;
+  let renderMs=0, stepCount=0, degeneracies=0, intervals=[];
   let meterTime = 0, renders = 0, frames = 0, cpu = 0;
   if (meter) {
     meter.style.cssText='position:fixed;z-index:100;left:4px;bottom:4px;background:#061b20;color:#9effdc;padding:4px;pointer-events:none';
@@ -44,7 +80,44 @@
   let shot = null;
   let remoteMoving = false;
   let localAngle = Math.PI;
-  let power = .45;
+  let power = 0, pull = null, stroke = null, follow = null;
+  let shotId = 0;
+  const travel = n => n <= 20 ? n * .015 : .3 + (n - 20) * .00875;
+  const percent = d => Math.round(d <= .3 ? d / .015 : 20 + (d - .3) / .00875);
+  function paintPower(n, state) {
+    $('power').dataset.state = state;
+    $('power').style.setProperty('--pull', travel(n)*100+'%');
+    $('power-value').textContent = n ? n+'%' : '';
+    $('shoot').disabled = state !== 'LOCKED';
+    dirty = true;
+  }
+  function cancelPull() {
+    if (pull && $('power').hasPointerCapture(pull.id)) $('power').releasePointerCapture(pull.id);
+    pull = stroke = follow = null;
+    power = 0;
+    paintPower(0, 'IDLE');
+  }
+  function startStroke() {
+    if (!canAim() || !power) return cancelPull();
+    stroke = {start:performance.now(), revision, pauseVersion, round, ...localAim()};
+    showStatus();
+  }
+  function animateStroke(now) {
+    if (follow && now-follow.start >= 65) { follow = null; dirty = true; }
+    if (!stroke) return;
+    const action = stroke;
+    if (revision !== action.revision || pauseVersion !== action.pauseVersion || round !== action.round ||
+        document.hidden || (deadline !== null && now >= deadline)) return interrupt();
+    const progress = P.clamp((now-action.start)/65,0,1);
+    action.gap = (19 + 140*action.power)*(1-progress*progress);
+    paintPower(percent(travel(Math.round(action.power*100))*(1-progress*progress)), 'STRIKING');
+    if (progress < 1) return;
+    cancelPull();
+    if (!canAim()) return;
+    follow = {...action,start:now,x:balls[0].x,y:balls[0].y};
+    dispatch({kind:'shoot',angle:action.angle,side:action.side,top:action.top,power:action.power});
+    previousTime = now;
+  }
   let side = 0;
   let top = 0;
   let rimOffset = 0;
@@ -52,6 +125,7 @@
   let accumulator = 0;
   let lastPublication = 0;
   let dirty = true;
+  table.addEventListener('rendererchange',()=>{dirty=true;});
   let revision = 0;
   let connected = false;
   let networkBusy = false;
@@ -122,7 +196,7 @@
   }
 
   function controlsAllowed() {
-    if (screen !== 'game' || room.open || emergency || shot || remoteMoving || rules.winner !== null || networkBusy || guestRequest) return false;
+    if (stroke || screen !== 'game' || room.open || emergency || shot || remoteMoving || rules.winner !== null || networkBusy || guestRequest) return false;
     if (session === 'host') return connected && rules.turn === 0;
     if (session === 'guest') return connected && remoteReady && rules.turn === 1;
     return true;
@@ -139,7 +213,7 @@
 
   function validAim(aim) {
     return aim && [aim.angle, aim.side, aim.top ?? 0, aim.power].every(Number.isFinite) && aim.angle >= 0 && aim.angle < fullCircle
-      && Math.hypot(aim.side, aim.top ?? 0) <= P.MAX_SPIN + .00001 && aim.power >= .01 && aim.power <= 1;
+      && Math.hypot(aim.side, aim.top ?? 0) <= P.MAX_SPIN + .00001 && aim.power >= 0 && aim.power <= 1;
   }
 
   function roomCanShowAim() {
@@ -163,6 +237,10 @@
   function showStatus() {
     const sideControls = canAim();
     for (const id of ['aim-left', 'aim-right', 'spin', 'center-hit', 'power', 'shoot']) $(id).disabled = !sideControls;
+    if (!sideControls && !stroke && (power || pull)) cancelPull();
+    $('power').dataset.state = stroke ? 'STRIKING' : shot || remoteMoving ? 'MOVING' :
+      !sideControls ? 'DISABLED' : pull ? 'DRAGGING' : power ? 'LOCKED' : 'IDLE';
+    $('shoot').disabled = $('power').dataset.state !== 'LOCKED';
     wheel.setAttribute('aria-disabled', String(!sideControls));
     $('match-mode').textContent = modeNames[mode];
     const [corner, middle] = geometry.pockets;
@@ -324,7 +402,10 @@
     }
     if (deadline === null) deadline = now + clockRemaining;
     if (deadline > now) return false;
+    cancelPull();
+    const previous = rules.turn;
     R.timeOut(rules, balls, mode);
+    changeTurn(previous);
     clockRemaining = shotDuration;
     deadline = now + shotDuration;
     setSpin(0, 0);
@@ -335,6 +416,7 @@
   }
 
   function reset(newMode = mode) {
+    cancelPull();
     mode = newMode;
     geometry = P.tableGeometry(mode);
     balls = P.rack(geometry);
@@ -348,6 +430,7 @@
     emergency = false;
     rematchInviter = null;
     roomEnding = null;
+    events = [];
     round++;
     pauseVersion++;
     clockRemaining = shotDuration;
@@ -365,7 +448,7 @@
     if (meter) frames++;
     lastPublication = performance.now();
     publishedAim = currentRoomAim();
-    native.publish(JSON.stringify({v: wireVersion, frame: ++lastFrame, revision, round, rematchInviter, roomEnding, mode, rules, moving: Boolean(shot),
+    native.publish(JSON.stringify({v: wireVersion, frame: ++lastFrame, matchId, tick, contacts, time:lastPublication, shooterId, events, revision, round, shotId, rematchInviter, roomEnding, mode, rules, moving: Boolean(shot),
       emergency, pauseVersion, clockRemaining: remainingTime(lastPublication), clockRunning: deadline !== null,
       pauseCooldown: Math.max(0, emergencyUntil - lastPublication),
       aim: publishedAim ? {angle: publishedAim.angle, side: publishedAim.side, top: publishedAim.top ?? 0, power: publishedAim.power} : null,
@@ -379,11 +462,15 @@
       return;
     }
     if (frameNumber >= frame.frame || !Array.isArray(frame.balls)) return;
+    if (remoteReady && frame.matchId!==matchId) return;
     const oldTurn = rules.turn;
+    const updatingMotion = remoteMoving && frame.moving && frame.revision===revision && frame.pauseVersion===pauseVersion;
     const sameTable = frame.mode === mode;
     const nextRound = frame.round ?? 0;
-    const sameRound = nextRound === round;
+    const sameRound = nextRound === round && matchId===frame.matchId;
     if (meter) frames++;
+    acceptEvents(frame,remoteReady && sameRound && !document.hidden && lastArrival>0 && performance.now()-lastArrival < 1200);
+    lastArrival=performance.now();
     frameNumber = frame.frame;
     if (frame.roomEnding) {
       const {actor, reason} = frame.roomEnding;
@@ -398,16 +485,27 @@
     if (!sameAim(aim, remoteAim)) dirty = true;
     remoteAim = aim;
     if (sameTable && sameRound && frame.revision === revision && frame.pauseVersion === pauseVersion && remoteReady && !remoteMoving && !frame.moving) return;
+    if (!updatingMotion) cancelPull();
     revision = frame.revision;
     round = nextRound;
+    shotId = frame.shotId;
+    matchId = frame.matchId;
     rematchInviter = frame.rematchInviter ?? null;
     emergency = Boolean(frame.emergency);
     pauseVersion = frame.pauseVersion;
     mode = frame.mode;
     if (!sameTable) geometry = P.tableGeometry(mode);
     priorPositions = sameTable && sameRound && frame.moving && remoteMoving && now-arrivalTime<160 ? balls : null;
-    if (priorPositions) frameInterval = P.clamp(.75*frameInterval+.25*(now-arrivalTime),22,80);
+    if (priorPositions) {
+      const delta=now-arrivalTime;
+      jitter=.8*jitter+.2*Math.abs(delta-frameInterval);
+      frameInterval=P.clamp(.75*frameInterval+.25*delta,17,80);
+    }
+    span=frame.tick-remoteTick;
+    remoteContacts=priorPositions ? frame.contacts.filter(c=>c[0]>remoteTick) : [];
+    remoteTick=frame.tick;
     arrivalTime = now;
+    const oldBalls=balls;
     balls = frame.balls.map(([id, x, y, rotation, sunk, z = geometry.r, pocket = -1, orientation, spinSpeed = 0,vx,vy,vz,wx,wy,wz]) => ({vx,vy,vz,wx,wy,wz,id, x, y, z, pocket, sunk,
       orientation: Array.isArray(orientation) && orientation.length === 4 && orientation.every(Number.isFinite)
         ? P.normalizeOrientation(orientation) : [0, 0, Math.sin(rotation / 2 || 0), Math.cos(rotation / 2 || 0)], spinSpeed}));
@@ -421,7 +519,7 @@
     }
     if (!sameRound || !sameTable || oldTurn !== rules.turn) setSpin(0, 0);
     dirty = true;
-    showStatus();
+    if (!updatingMotion || balls.some((b,i)=>b.sunk!==oldBalls[i]?.sunk)) showStatus();
   }
 
   function applyEmergency(action) {
@@ -430,7 +528,9 @@
     const now = performance.now();
     if (action.paused && now < emergencyUntil) return false;
     syncClock(now);
+    cancelPull();
     emergency = action.paused;
+    if (emergency) events=[];
     if (emergency) emergencyUntil = now + pauseCooldown;
     pauseVersion++;
     syncClock(now);
@@ -443,15 +543,30 @@
   function applyAction(action, actor) {
     const now = performance.now();
     syncClock(now);
-    if (action.revision !== revision || actor !== rules.turn || emergency || shot || rules.winner !== null) return false;
+    if (action.matchId !== matchId || action.round !== round || action.pauseVersion !== pauseVersion || action.revision !== revision || actor !== rules.turn || emergency || shot || rules.winner !== null) return false;
     if (action.kind === 'shoot' && !balls[0].sunk) {
       const values = [action.angle, action.power, action.side, action.top];
       if (!values.every(Number.isFinite) || Math.abs(action.angle) > fullCircle || action.power < .01 || action.power > 1 ||
           Math.hypot(action.side, action.top) > P.MAX_SPIN + .00001) return false;
+      if (action.shotId !== shotId+1 || Math.abs(action.power*100-Math.round(action.power*100))>1e-8) return false;
+      shotId++;
+      shooterId = actor;
+      events = [];
+      contacts=[];
       shot = R.begin(rules, balls, mode);
+      if (session==='host') shot.observe=e=>{
+        if (e.type==='out' || e.type==='drop') return;
+        contacts.push([tick,e.id,e.x,e.y,e.z]);
+        if (e.other!==undefined) {
+          const b=balls.find(b=>b.id===e.other);
+          if (b) contacts.push([tick,b.id,b.x,b.y,b.z]);
+        }
+        if (contacts.length>40) contacts.splice(0,contacts.length-40);
+      };
       rules.inHand = false;
       accumulator = 0;
       P.strike(geometry, balls[0], action.angle, action.power, action.side, action.top, rules.opening);
+      signal('strike',action.power);
       syncClock(now);
     } else if (action.kind === 'place' && rules.inHand) {
       if (![action.x, action.y].every(Number.isFinite) || !P.canPlaceCue(geometry, balls, action.x, action.y, placementArea())) return false;
@@ -476,7 +591,7 @@
       if ($('emergency').disabled || !networkSession()) return;
     } else {
       if (!controlsAllowed()) return;
-      action.revision = revision;
+      Object.assign(action,{matchId,revision,pauseVersion,round,shotId:shotId+1});
     }
     if (session !== 'guest') {
       if (rematch) applyRematch(action, 0);
@@ -488,7 +603,14 @@
     showStatus();
     try {
       const answer = await request('/room/action', 'POST', JSON.stringify(action));
-      if (answer.ok) await readFrame();
+      if (answer.ok) {
+        await readFrame();
+        // HTTP acknowledges receipt before the host WebView may process it.
+        for (let i=0; action.kind==='shoot' && connected && action.revision===revision && i<12; i++) {
+          await new Promise(resolve=>setTimeout(resolve,40));
+          if (!streamActive() && connected) await readFrame();
+        }
+      }
       else throw Error('房间连接已失效');
     } catch (error) {
       rules.notice = error.message;
@@ -501,11 +623,16 @@
 
   async function sendGuestAim(now) {
     if (sendingAim || now - lastAimRequest < aimInterval || !canAim()) return;
-    const aim = {kind: 'aim', revision, pauseVersion, ...localAim()};
+    const aim = {kind: 'aim', round, revision, pauseVersion, ...localAim()};
     if (lastGuestAim?.revision === revision && lastGuestAim.pauseVersion === pauseVersion && sameAim(aim, lastGuestAim)) return;
     sendingAim = true;
     lastAimRequest = now;
     try {
+      if (streamActive() && liveSocket.bufferedAmount<4096) {
+        liveSocket.send(JSON.stringify(aim));
+        lastGuestAim=aim;
+        return;
+      }
       const response = await request('/room/action', 'POST', JSON.stringify(aim));
       if (response.ok) lastGuestAim = aim;
     } catch (_) { /* A missed preview will be retried without locking the shot controls. */ }
@@ -513,14 +640,80 @@
   }
 
   function receiveGuestAim(action) {
-    if (rules.turn !== 1 || !roomCanShowAim() || action.revision !== revision || action.pauseVersion !== pauseVersion || !validAim(action)) return;
+    if (action.round !== round || rules.turn !== 1 || !roomCanShowAim() || action.revision !== revision || action.pauseVersion !== pauseVersion || !validAim(action)) return;
     remoteAim = action;
     dirty = true;
   }
 
   // Carry short foreground stalls across frames without simulating background time.
   document.addEventListener('visibilitychange', () => { previousTime = performance.now(); });
+  const previewEnabled = meter && new URLSearchParams(location.search).get('preview')==='1';
+  let prediction, predictionKey, previewTimer;
+  function predict(aim) {
+    if (!previewEnabled) return;
+    const key = session==='practice' && canAim() && aim && power ?
+      [round,revision,localAngle,side,top,power].join('/') : '';
+    if (predictionKey===key) return;
+    predictionKey=key;
+    prediction=null;
+    clearTimeout(previewTimer);
+    if (!key) return;
+    const g=geometry, copy=balls.map(b=>({...b,orientation:b.orientation.slice()}));
+    const state={first:null,potted:[],offTable:[]};
+    const paths=copy.map(b=>[[b.x,b.y]]);
+    P.strike(g,copy[0],aim.angle,aim.power,aim.side,aim.top,rules.opening);
+    let count=0;
+    function batch() {
+      if (predictionKey!==key || document.hidden || session!=='practice') return;
+      const end=performance.now()+2;
+      do {
+        const moving=P.step(g,copy,state);
+        count++;
+        if (!moving || count%15===0) copy.forEach((b,i)=>{
+          const last=paths[i].at(-1);
+          if (b.x!==last[0] || b.y!==last[1]) paths[i].push([b.x,b.y]);
+        });
+        if (!moving || count>=P.HZ*30) {
+          prediction=paths.map((path,i)=>({path,sunk:state.potted.includes(copy[i].id)}));
+          dirty=true;
+          return;
+        }
+      } while(performance.now()<end);
+      previewTimer=setTimeout(batch,0);
+    }
+    previewTimer=setTimeout(batch,55);
+  }
+
+  function interpolateBall(b,i,u) {
+    const prev=priorPositions[i];
+    if (b.sunk || prev.sunk || b.id!==prev.id || span<=0) return b;
+    let from=0,to=1,left=prev,right=b;
+    for (const [t,id,x,y,z] of remoteContacts) {
+      if (id!==b.id) continue;
+      const f=(t-remoteTick+span)/span;
+      if (f<=u) {from=f;left={x,y,z};}
+      else {to=f;right={x,y,z};break;}
+    }
+    const v=to>from?(u-from)/(to-from):1;
+    const result={...b};
+    for(const axis of ['x','y','z']) {
+      const delta=right[axis]-left[axis];
+      let value=left[axis]+v*delta;
+      if (left===prev && right===b && span<100 && b.pocket===prev.pocket) {
+        const dv=span/P.HZ, velocity='v'+axis;
+        const correction=v*(1-v)*((1-v)*(prev[velocity]*dv-delta)-v*(b[velocity]*dv-delta));
+        value+=P.clamp(correction,-Math.abs(delta)*.25,Math.abs(delta)*.25);
+      }
+      result[axis]=value;
+    }
+    result.orientation=P.blendOrientation(prev.orientation,b.orientation,u);
+    result.spinSpeed=prev.spinSpeed+(b.spinSpeed-prev.spinSpeed)*u;
+    return result;
+  }
+
   function chartFrame(now) {
+    animateStroke(now);
+    if (meter && now>previousTime && !document.hidden) intervals.push(now-previousTime);
     const elapsed = Math.max(0, (now - previousTime) / 1000);
     previousTime = now;
     syncClock(now);
@@ -535,7 +728,20 @@
       // rAF timestamps contain fractional milliseconds. Tolerate rounding at a tick boundary.
       while (accumulator >= 1 - 1e-8 && shot && budget-- > 0) {
         accumulator -= 1;
-        if (!P.step(geometry, balls, shot)) {
+        tick++;
+        const priorDegenerate=shot.degenerate || 0;
+        if (meter) stepCount++;
+        const moving = P.step(geometry, balls, shot);
+        degeneracies+=(shot.degenerate || 0)-priorDegenerate;
+        if (!shot.touched && shot.first !== null) {
+          shot.touched = true;
+          if (shot.firstImpulse > 260) signal('contact',Math.min(.55,shot.firstImpulse/6000));
+        }
+        if (!shot.potSent && shot.potted.some(id => id !== 0)) {
+          shot.potSent = true;
+          signal('pot',.18);
+        }
+        if (!moving) {
           const oldTurn = rules.turn;
           R.finish(geometry, rules, balls, shot, session === 'practice');
           if (rules.inHand && rules.winner === null && balls[0].sunk) P.restoreCue(geometry, balls, placementArea());
@@ -543,6 +749,7 @@
           clockRemaining = shotDuration;
           deadline = null;
           syncClock(now);
+          changeTurn(oldTurn);
           if (oldTurn !== rules.turn) setSpin(0, 0);
           revision++;
           showStatus();
@@ -552,32 +759,39 @@
       if (shot && shot.potted.length + shot.offTable.length !== removed) showStatus();
       dirty = true;
       if (meter) cpu += performance.now() - started;
-      if (shot && now - lastPublication >= 32) publish();
+      if (shot && now - lastPublication >= 24) publish();
     }
     if (session === 'host' && ((now - lastPublication >= aimInterval && !sameAim(currentRoomAim(), publishedAim))
         || (deadline !== null && now - lastPublication >= 240))) publish();
     if (session === 'guest') sendGuestAim(now);
-    if (screen === 'game' && (dirty || remoteMoving)) {
-      const aim = displayedAim();
+    if (screen === 'game' && (dirty || remoteMoving || follow)) {
+      const aim = follow ? {...follow,fade:(now-follow.start)/65} : stroke || displayedAim();
       const guide = aim ? {...aim, isLegal: id => session === 'practice' || R.firstBallLegal(rules, balls, mode, id)} : null;
-      const interpolation = P.clamp((now - arrivalTime) / frameInterval, 0, 1);
+      const interpolation = P.clamp((now - arrivalTime) / Math.min(90,frameInterval+jitter*.25), 0, 1);
       const area = controlsAllowed() ? placementArea() : null;
       const shownBalls = placementDrag?.revision === revision && area ? [placementDrag.cue, ...balls.slice(1)]
-        : remoteMoving && priorPositions ? balls.map((b, i) => {
-        const prior = priorPositions[i];
-        return b.sunk || prior.sunk || b.id !== prior.id ? b : {...b,
-          x: prior.x + (b.x - prior.x) * interpolation, y: prior.y + (b.y - prior.y) * interpolation,
-          z: prior.z + (b.z - prior.z) * interpolation,
-          orientation: P.blendOrientation(prior.orientation, b.orientation, interpolation),
-          spinSpeed: prior.spinSpeed + (b.spinSpeed - prior.spinSpeed) * interpolation};
-      }) : balls;
-      view.draw(geometry, shownBalls, guide, area);
-      if (meter) renders++;
+        : remoteMoving && priorPositions ? balls.map((b,i)=>interpolateBall(b,i,interpolation)) : balls;
+      predict(aim);
+      const submitted=meter && performance.now();
+      view.draw(geometry, shownBalls, guide, area, prediction);
+      if (meter) { renders++; renderMs+=performance.now()-submitted; }
       dirty = false;
     }
     if (meter && now-meterTime>=1000) {
       const dt = (now-meterTime)/1000;
-      meter.textContent = [Math.round(renders/dt)+' FPS', (cpu/dt).toFixed(1)+' ms/s', (frames/dt).toFixed(1)+' Hz LAN'].join(' · ');
+      intervals.sort((a,b)=>a-b);
+      const fmt=n=>n.toFixed(2), mean=n=>fmt(n/Math.max(1,renders));
+      const pct=p=>fmt(intervals[Math.floor(intervals.length*p)]||0);
+      meter.style.maxWidth='85vw';
+      meter.style.fontSize='11px';
+      meter.textContent = [table.dataset.renderer,Math.round(renders/dt)+' FPS',
+        '间隔均值/P95/P99 '+fmt(intervals.reduce((s,x)=>s+x,0)/Math.max(1,intervals.length))+'/'+pct(.95)+'/'+pct(.99)+' ms',
+        '物理/提交/GPU '+mean(cpu)+'/'+mean(renderMs)+'/'+(view.gpuMs?.toFixed(2)??'—')+' ms',
+        mean(stepCount)+' 步/帧 积压 '+fmt(Math.max(0,accumulator)*1000/P.HZ)+' ms 退化 '+degeneracies,
+        (frames/dt).toFixed(1)+' Hz LAN RTT '+fmt(rtt)+' ms 缓冲 '+fmt(Math.min(90,frameInterval+jitter*.25))+' ms',
+        '屏幕 '+(window.CueTouch?.refreshRate?.()||'—')+' Hz'].join(' · ');
+      intervals.length=0;
+      renderMs=stepCount=0;
       renders = frames = cpu = 0;
       meterTime = now;
     }
@@ -609,7 +823,7 @@
   }
 
   function moveCue(event) {
-    if (!controlsAllowed() || placementDrag.revision !== revision || !placementArea()) return;
+    if (!controlsAllowed() || !placementDrag || placementDrag.revision !== revision || !placementArea()) return;
     const point = view.point(event, geometry);
     const x = point.x + placementDrag.offsetX;
     const y = point.y + placementDrag.offsetY;
@@ -718,12 +932,87 @@
     setSpin(side + delta[0], top + delta[1]);
   });
   $('center-hit').onclick = () => setSpin(0, 0);
-  $('power').oninput = event => {
-    power = Number(event.target.value) / 100;
-    $('power-value').textContent = `${event.target.value}%`;
-    dirty = true;
+  const handle = $('power');
+  function movePull(e) {
+    if (!pull || pull.id !== e.pointerId || !canAim()) return;
+    const dy = e.clientY - pull.y;
+    if (!pull.moved && Math.abs(dy) < (pull.initial ? .7 : Math.min(1.5,pull.range*.015))) return;
+    pull.moved = true;
+    const n = percent(P.clamp(pull.initial + dy/(dy<0 ? pull.reverse : pull.range), 0, 1));
+    power = n/100;
+    paintPower(n,'DRAGGING');
+    if (n === 100 && !pull.full) { pull.full = true; onFull(); }
+  }
+  const touch = {enabled:true, full:1, pot:2, contact:3, strike:4, turn:5, cooldown:145};
+  let lastTouch = -Infinity, lastRank = 0, tick = 0, eventId = 0, seenEvent = 0;
+  let matchId = Date.now().toString(36), events = [], shooterId = null;
+  function vibrate(type, intensity, owner) {
+    const rank = touch[type], now = performance.now();
+    if (!touch.enabled || !rank || document.hidden || emergency || screen !== 'game' ||
+        (networkSession() && (!connected || (type !== 'turn' && owner !== localPlayer()))) ||
+        (rank <= lastRank && now-lastTouch < touch.cooldown)) return;
+    lastTouch = now;
+    lastRank = rank;
+    try { (window.CueTouch || native)?.haptic?.(type,intensity); } catch (_) { /* optional */ }
+  }
+  function onFull() { vibrate('full',.12,rules.turn); }
+  function signal(type,intensity) {
+    if (session === 'host' && connected) {
+      events.push({matchId,round,shotId,shooterId,eventId:++eventId,type,tick,intensity,time:performance.now()});
+      if (events.length > 4) events.shift();
+    }
+    vibrate(type,intensity,shooterId);
+  }
+  function changeTurn(previous) {
+    if (previous !== rules.turn && rules.winner === null && session !== 'practice') signal('turn',.9);
+  }
+  function acceptEvents(frame,live) {
+    for (const e of frame.events || []) {
+      if (e.eventId <= seenEvent) continue;
+      seenEvent = e.eventId;
+      if (!live || frame.matchId !== e.matchId || e.round !== frame.round || e.shotId !== frame.shotId ||
+          e.tick > frame.tick || frame.tick-e.tick > 216 || frame.time-e.time > 180 ||
+          frame.emergency || frame.rules.winner !== null || e.shooterId !== frame.shooterId) continue;
+      vibrate(e.type,e.intensity,e.shooterId);
+    }
+  }
+  handle.onpointerdown = e => {
+    if (e.button || !e.isPrimary || pull || !canAim()) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    const initial = travel(Math.round(power*100));
+    const range = Math.max(12,Math.min(handle.clientHeight, (innerHeight-e.clientY-5)/(1-initial)));
+    pull = {id:e.pointerId,y:e.clientY,initial,range,reverse:initial ? Math.min(range,(e.clientY-5)/initial) : range};
+    paintPower(Math.round(power*100),'DRAGGING');
   };
-  $('shoot').onclick = () => dispatch({kind: 'shoot', angle: localAngle, power, side, top});
+  handle.onpointermove = movePull;
+  handle.onpointerup = e => {
+    if (!pull || pull.id !== e.pointerId) return;
+    movePull(e);
+    pull = null;
+    if (!canAim() || !power) cancelPull();
+    else if (power <= .2) paintPower(Math.round(power*100),'LOCKED');
+    else startStroke();
+  };
+  handle.onlostpointercapture = handle.onpointercancel = e => {
+    if (pull?.id === e.pointerId) cancelPull();
+  };
+  function interrupt() {
+    cancelPull();
+    showStatus();
+  }
+  window.addEventListener('pointerdown', e => { if (pull && pull.id !== e.pointerId) interrupt(); },true);
+  for (const type of ['blur','pagehide','orientationchange','resize']) window.addEventListener(type,interrupt);
+  document.addEventListener('visibilitychange',()=>{
+    lastArrival=0;
+    previewKeyReset();
+    interrupt();
+  });
+  function previewKeyReset() {
+    predictionKey=null;
+    clearTimeout(previewTimer);
+  }
+  $('shoot').onclick = () => { if (handle.dataset.state === 'LOCKED') startStroke(); };
   $('emergency').onclick = () => dispatch({kind: 'emergency', paused: !emergency, pauseVersion});
 
   function selectLocal(nextSession, nextScreen) {
@@ -786,6 +1075,7 @@
   function openMenu() {
     if (room.open || resultDialog.open || endedDialog.open) return;
     showRoomDetails();
+    cancelPull();
     room.showModal();
     dirty = true;
     showStatus();
@@ -1048,6 +1338,7 @@
   };
 
   function showGuestEntry(message, enterCode = false) {
+    closeStream();
     if (room.open) room.close();
     connected = false;
     networkBusy = false;
@@ -1092,6 +1383,7 @@
   window.cueNativeEvent = (type, value) => {
     if (type === 'hosting') {
       const [code, addresses, discoverable] = value;
+      matchId=Date.now().toString(36);
       session = 'host';
       networkBusy = false;
       connected = false;
@@ -1125,6 +1417,8 @@
         return;
       }
       connected = false;
+      cancelPull();
+      events=[];
       remoteAim = null;
       dirty = true;
       syncClock(performance.now());
@@ -1192,18 +1486,51 @@
       const poll = async () => {
         if (!guestToken || !connected) return;
         try {
-          await readFrame();
+          const now=performance.now();
+          if (liveSocket && now-lastPong>3500) {
+            closeStream();
+            lastArrival=0;
+            interrupt();
+          }
+          openStream();
+          if (streamActive()) {
+            if (now-lastPing>1100) {
+              lastPing=now;
+              liveSocket.send('ping:'+now);
+            }
+          } else {
+            await readFrame();
+            rtt=performance.now()-now;
+          }
           failures = 0;
         } catch (error) {
           if (!connected) return;
           failures++;
-          if (failures >= 4 || error.message.includes('失效')) {
+          if (failures===2) {
+            lastArrival=0;
+            remoteReady=false;
+            interrupt();
+          }
+          if (error.message.includes('失效') && failures<10) {
+            try {
+              const answer=await request('/room/join','POST');
+              if (answer.ok) {
+                guestToken=await answer.text();
+                sessionStorage.setItem('cue-room:'+roomCodeFromLink,guestToken);
+                remoteReady=false;
+                frameNumber=-1;
+                seenEvent=0;
+                failures=0;
+              }
+            } catch (_) { /* back off below */ }
+          }
+          if (failures>=10) {
             if (rules.winner !== null) exitGuest({notice: roomEndMessage('exit'), final: true});
             else showGuestEntry('房间已断开。确认房主仍在局域网内，再重新加入。');
             return;
           }
         }
-        setTimeout(poll, remoteMoving ? 25 : 48);
+        setTimeout(poll, failures ? Math.min(2000,failures*250) : streamActive() ? 250 : remoteMoving ? 22 : 48);
       };
       poll();
     } catch (error) {

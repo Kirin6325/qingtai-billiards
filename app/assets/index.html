@@ -103,10 +103,12 @@
         <div class="panel-label"><span>白球击点</span><button id="center-hit" class="small" type="button">回中</button></div>
         <button type="button" id="spin" class="spin-ball" aria-label="白球击点，拖动选择加塞位置"><i></i></button>
       </div>
-      <label class="power-section">
-        <span class="panel-label"><span>力度</span><output id="power-value">45%</output></span>
-        <input id="power" aria-label="击球力度" type="range" min="1" max="100" value="45">
-      </label>
+      <div class="power-section">
+        <output id="power-value"></output>
+        <button id="power" type="button" aria-label="向下拉杆调整力度">
+          <span class="channel"><i class="force"></i><i class="shaft"></i><i class="marks"></i></span>
+        </button>
+      </div>
       <button id="shoot" type="button" class="primary">出杆</button>
     </aside>
   </main>

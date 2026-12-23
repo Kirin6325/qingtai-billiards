@@ -502,13 +502,7 @@ input:focus-visible,
   display: grid;
   gap: 0;
 }
-.power-section input {
-  width: 100%;
-  height: 26px;
-  margin: 0;
-  accent-color: var(--gold);
-  touch-action: pan-y;
-}
+
 .primary {
   background: linear-gradient(#f7d88f, #dfad51);
   border: 1px solid #f7d88f;
@@ -760,9 +754,7 @@ dialog::backdrop {
     width: 47px;
     margin-top: 1px;
   }
-  .power-section input {
-    height: 22px;
-  }
+
   .primary {
     min-height: 34px;
   }
@@ -778,7 +770,7 @@ dialog::backdrop {
   .spin-section .panel-label { flex-direction: column; align-items: flex-start; }
   .spin-ball { width: 39px; margin: 0; }
   .small { min-height: 21px; }
-  .power-section input { height: 19px; }
+
   .controls .primary { min-height: 30px; }
 }
 @media (orientation: portrait) {
@@ -839,3 +831,40 @@ dialog::backdrop {
   }
   .scoreboard[data-reversed="true"] { grid-template-areas: 'player-two player-one' 'shared shared'; }
 }
+/* Keep the full wheel width. Share the lower panel with the cue. */
+.controls {
+  grid-template-columns: minmax(0,1fr) clamp(44px,7vh,62px);
+  grid-template-rows: auto minmax(0,1fr) auto;
+  column-gap: 3px;
+}
+.controls .aim-section { grid-column: 1/-1; grid-row: 1 }
+.controls .spin-section { grid-column: 1; grid-row: 2; display:grid; align-content:center; justify-items:center; gap:3px }
+.controls .spin-section .panel-label { flex-direction:column; align-items:center; white-space:nowrap; gap:2px }
+#shoot { grid-column:1; grid-row:3; padding:0; }
+.controls .power-section { grid-column:2; grid-row:2/4; grid-template-rows:21px minmax(0,1fr); min-height:0 }
+#power-value { text-align:center; color:var(--gold); font:bold 14px/20px monospace }
+#power {
+  padding:0; margin:0; border:0; background:none; box-shadow:none; min-height:0;
+  touch-action:none; user-select:none; position:relative; transform:none; cursor:ns-resize;
+}
+.channel {
+  position:absolute; inset:3px 0; height:calc(100% - 6px); max-height:400px; aspect-ratio:1/7.6;
+  margin:auto; border-radius:99px; overflow:hidden; pointer-events:none;
+  background:linear-gradient(90deg,#090d0d,#202725 48%,#0b110f);
+  box-shadow:0 0 0 3px #101916,0 1px 0 3px #ffffff3b,inset 0 3px 6px #0009;
+}
+.channel i { position:absolute; inset:0; display:block }
+.force {
+  background:linear-gradient(90deg,#0004,transparent 40%,#fff5 78%,#0002),
+    linear-gradient(#62ebc1,#16b8cc 30%,#4765e3 49%,#9254dc 65%,#df5689 78.125%,#ed4937);
+  clip-path:inset(0 0 calc(100% - var(--pull,0%)));
+}
+.channel .shaft {
+  margin:auto; width:22%; transform:translateY(var(--pull,0%));
+  clip-path:polygon(18% 0,82% 0,100% 100%,0 100%);
+  background:linear-gradient(90deg,#0009,transparent 36%,#fff5 62%,#0007),
+    repeating-linear-gradient(87deg,transparent 0 1px,#67371130 2px 3px),
+    linear-gradient(#53bcd6 0 2%,#fff4d6 2% 5%,#ffdca2 5%,#b67d40 64%,#674224 72%,#ebcf99 72% 73%,#28201c 73% 96%,#bb9563 96% 97%,#161813 97%);
+}
+.marks { background:linear-gradient(transparent 30%,#fff9 30% calc(30% + 1.5px),transparent 0 56.25%,#fff5 0 calc(56.25% + 1px),transparent 0 78.125%,#fff5 0 calc(78.125% + 1px),transparent 0) }
+@media (orientation:portrait) { .controls {grid-template-rows:auto 130px 40px} }

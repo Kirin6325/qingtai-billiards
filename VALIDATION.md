@@ -1,3 +1,30 @@
+# 0.11.0 验收
+
+[完整结果与边界](开发报告-0.11.0.md)。从项目根目录运行，使用 Node 24、JDK 17、Python Playwright、Edge 或通过 CHROMIUM 指定浏览器。测试使用本机 TCP 8765。Pooltool 在单独环境运行。
+
+```powershell
+node --test tests/*.test.cjs
+node tests/benchmark.cjs
+python tests/pooltool_compare.py
+python tests/pull.py
+python tests/interaction.py
+python tests/haptics.py
+python tests/render.py
+$env:RENDERER='canvas'
+python tests/refresh.py
+$env:RENDERER='webgl2'
+python tests/refresh.py
+python tests/lan.py
+.\build-apk.ps1
+```
+
+- pull.py 实际拉杆并写出 dist/review。interaction.py 覆盖多指、失焦、异常捕获、前后台事件、暂停、GPU 异常、模拟触觉和独立练习预测。
+- render.py 记录静止重绘数、运动期间绘制频率、平均间隔、P95、P99、平均提交、P95 提交和可用的 GPU 查询。refresh.py 从击球生效时刻起控制一秒时钟，以逐球状态比较不同刷新率。
+- gen3.test.cjs 以种子 110023 生成 10000 个近库局面，每例跟踪 24 步并要求确实碰库。命令行输出失败样本的生成器状态。原有测试保留。
+- 模拟器使用 Android 13 x86_64，先以旧安装包检查版本，再 adb install -r 覆盖安装。实体机需复核系统关闭触觉、勿扰、横屏安全区、120 Hz 持续运行、热点与校园网重连、双端触感。
+
+---
+
 # 青台 0.9.0 验收记录
 
 2026 年 12 月 14 日，Windows，Node 24.15.0。旧版游戏资源 0.8.6 对应提交 2f0f716，原生包 0.8.0。开发前归档该提交并运行旧版 24 项测试，全部通过。以下为同机前后对照，时间数据来自一次复测，会随负载和 JIT 预热变化。

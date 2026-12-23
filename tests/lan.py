@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
         page.locator("[data-mode=snooker]").click()
         drag_in_d(page)
         page.close()
-    for mode in ["pool", "snooker"]:
+    for mode,ws in [("pool",False),("snooker",False),("pool",True),("snooker",True)]:
         proc = subprocess.Popen(["java", "-cp", tmp, "cn.qingtai.billiards.BrowserRoomTestServer", str(assets)],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         try:
@@ -67,16 +67,20 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
             threading.Thread(target=read,args=(proc.stdout,),daemon=True).start()
             host, guest = browser.new_page(), browser.new_page()
             for page in (host,guest):
+                page.add_init_script("window.haptics=[];window.CueTouch={haptic:(type,strength)=>haptics.push([type,strength,performance.now()])}")
                 page.on("pageerror",lambda e: errors.append(str(e)))
             def publish(frame):
                 proc.stdin.write(frame.encode()+b"\n")
                 proc.stdin.flush()
             host.add_init_script(track_cue)
+            host.add_init_script("""const nativeRAF=requestAnimationFrame;
+                window.requestAnimationFrame=f=>{if(f.name==="chartFrame")window.chart=f;return nativeRAF(f)}""")
             host.expose_function("writeSnapshot",publish)
             host.add_init_script("""window.counts=[];window.draws=[];
               function sample(t){if(window.last?.moving)draws.push(t);requestAnimationFrame(sample)}
               requestAnimationFrame(sample);
               window.CueAndroid = {
+                stopRoom: () => {},
                 startRoom: () => cueNativeEvent('hosting',['432198',['192.168.1.2'],true]),
                 publish: s => {window.last=JSON.parse(s); if(last.moving) counts.push([performance.now(),s.length]);writeSnapshot(s)}
               }""")
@@ -109,6 +113,9 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
             host.locator("[data-mode="+mode+"]").click()
             assert guest.request.post(url.split("/play")[0]+"/room/join",
                                       headers={"X-Cue-Protocol":"2/2/0.8.6","X-Room-Code":"432198"}).status==426
+            if not ws: guest.add_init_script("window.WebSocket=undefined")
+            else: guest.add_init_script("""const WS=WebSocket;window.WebSocket=class extends WS{constructor(...args){super(...args);window.stream=this}}""")
+            assert guest.request.post(url.split("/play")[0]+"/room/join",headers={"X-Cue-Protocol":"3/3/0.11.0","X-Room-Code":"234567"}).status==403
             guest.goto(url)
             def wait(condition):
                 start = time.monotonic()
@@ -119,20 +126,69 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
                         return
                     time.sleep(.025)
                 raise AssertionError((errors,guest.locator("#notice").text_content()))
-            wait(lambda: guest.locator("#game").is_visible() and host.locator("#shoot").is_enabled())
+            wait(lambda: guest.locator("#game").is_visible() and host.locator("#power").is_enabled())
+            assert guest.is_disabled('#power')
+            assert guest.request.post(url.split("/play")[0]+"/room/join",headers={"X-Cue-Protocol":"3/3/0.11.0","X-Room-Code":"432198"}).status==409
             if mode=="snooker":
                 drag_in_d(host)
                 wait(lambda: guest.evaluate("displayed[0][1]===%s && displayed[0][2]===%s" % tuple(host.evaluate("cueAt"))))
-            host.locator("#power").evaluate("e=>{e.value=84;e.dispatchEvent(new Event('input'))}")
-            host.locator("#shoot").click()
+            rect=host.locator("#power").bounding_box()
+            x,y=rect["x"]+14,rect["y"]+3
+            host.mouse.move(x,y)
+            host.mouse.down()
+            host.mouse.move(x,y+rect["height"]*.86)
+            wait(lambda: host.evaluate("last.aim?.power===.84"))
+            host.mouse.up()
             wait(lambda: host.evaluate("counts.length>3 && !last.moving"))
             expected=host.evaluate("last.balls.map(b=>[b[0],b[1],b[2],b[5],b[4],b[6]])")
             wait(lambda: guest.evaluate("window.displayed")==expected)
             lost,stale=guest.evaluate("[lost,stale]")
             hz,size=host.evaluate("[(counts.length-1)*1000/(counts.at(-1)[0]-counts[0][0]),Math.max(...counts.map(c=>c[1]))]")
-            assert lost and stale and size<16000 and not errors,errors
+            if ws:
+                assert guest.evaluate("stream.readyState===1")
+            else:
+                assert lost and stale
+            assert size<16000 and not errors,errors
             fps=host.evaluate('(draws.length-1)*1000/(draws.at(-1)-draws[0])')
             print(mode,round(fps,1),'rAF/s',round(hz,1),"Hz peak chars",size,"losses",lost,"duplicates",stale,"exact final centers and pocket flags")
+            assert guest.evaluate("haptics.every(e=>e[0]==='turn')")
+            assert host.evaluate("haptics.filter(e=>e[0]==='strike').length===1")
+            if ws:
+                guest.evaluate("window.old=stream;stream.close()")
+                wait(lambda: guest.evaluate("old!==stream && stream.readyState===1"))
+                host.click("#emergency")
+                wait(lambda: guest.get_attribute("#emergency","aria-pressed")=="true")
+                host.click("#emergency")
+                wait(lambda: guest.get_attribute("#emergency","aria-pressed")=="false")
+                if host.evaluate("last.rules.turn===0"):
+                    host.evaluate("chart(performance.now()+31000)")
+                wait(lambda: guest.is_enabled("#power"))
+                rect=guest.locator('#power').bounding_box()
+                x,y=rect['x']+10,rect['y']+4
+                guest.mouse.move(x,y); guest.mouse.down();guest.mouse.move(x,y+.15*rect['height']);guest.mouse.up()
+                wait(lambda: host.evaluate("last.aim?.power===.1"))
+                assert guest.is_enabled("#shoot")
+                # Inject only the terminal rule result for the dialog/handshake check.
+                host.evaluate("""()=>{const finish=CueRules.finish;
+                  CueRules.finish=(g,r,...args)=>{finish(g,r,...args);r.winner=1};
+                  window.saved={kind:'shoot',angle:0,power:.1,side:0,top:0,matchId:last.matchId,round:last.round,
+                    shotId:last.shotId+1,revision:last.revision,pauseVersion:last.pauseVersion};
+                }""")
+                guest.click("#shoot")
+                wait(lambda: guest.evaluate("haptics.some(e=>e[0]==='strike')"))
+                assert host.evaluate("haptics.filter(e=>e[0]==='strike').length===1")
+                assert guest.evaluate("haptics.filter(e=>e[0]==='strike').length===1")
+                wait(lambda: host.is_visible("#match-result") and guest.is_visible("#match-result"))
+                host.evaluate("cueNativeEvent('action',JSON.stringify(saved))")
+                assert host.evaluate("last.shotId===saved.shotId")
+                host.click("#result-primary")
+                wait(lambda: guest.inner_text("#result-primary")=="接受")
+                guest.click("#result-primary")
+                wait(lambda: host.evaluate("last.round>saved.round") and guest.is_hidden("#match-result"))
+                host.evaluate("cueNativeEvent('action',JSON.stringify(saved))")
+                assert host.evaluate("!last.moving && last.shotId===saved.shotId")
+                assert not errors,errors
+                print("reconnected, pause, guest lock, shooter haptics, injected finish, rematch and stale commands OK")
             host.close()
             guest.close()
         finally:

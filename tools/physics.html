@@ -75,6 +75,16 @@
     <button id="go">出杆</button><button id="pause">暂停</button><button id="tick">单步</button
     ><button id="reset">重置</button>
   </header>
+  <section>
+    <label>胶边 <select id="model"><option value="coupled">分阶段冲量</option><option value="legacy">旧模型</option></select></label>
+    <label>恢复 <input id="cushion" type="number" min=".1" max=".95" step=".01"></label>
+    <label>库摩擦 <input id="cushionFriction" type="number" min="0" max=".4" step=".01"></label>
+    <label>滑动 <input id="sliding" type="number" min=".01" max=".5" step=".01"></label>
+    <label>滚阻 <input id="rolling" type="number" min=".001" max=".1" step=".001"></label>
+    <button id="saveScene">保存局面与参数</button><button id="loadScene">复现</button>
+    <button id="defaults">恢复材料默认值</button><button id="compare">同局对照</button>
+    <output id="comparison"></output>
+  </section>
   <canvas id="table"></canvas>
   <small>出杆前可拖球 · 青色为接触几何及球心轨迹 · 黄色为预演 · 红色为碰撞法线</small>
   <output id="perf"></output>
@@ -110,8 +120,46 @@
       +$('side').value,
       +$('top').value
     ];
+    const keys=['cushion','cushionFriction','sliding','rolling'];
+    function defaults(){
+      const m=P.materials(g.mode);
+      for(const k of [...keys,'model']) $(k).value=m[k];
+    }
+    function configure(target){
+      target.model=$('model').value;
+      for(const k of keys) target[k]=P.clamp(+$(k).value,+$(k).min,+$(k).max);
+    }
+    $('defaults').onclick=defaults;
+    $('saveScene').onclick=()=>{
+      if(shot) return;
+      const fields={};
+      for(const k of [...keys,'model','mode','layout','angle','force','side','top']) fields[k]=$(k).value;
+      localStorage.setItem('cueScene',JSON.stringify({fields,balls}));
+    };
+    $('loadScene').onclick=()=>{
+      const data=JSON.parse(localStorage.getItem('cueScene'));
+      if(!data)return;
+      $('mode').value=data.fields.mode;
+      $('layout').value=data.fields.layout;
+      reset();
+      for(const k in data.fields) $(k).value=data.fields[k];
+      balls=data.balls;
+      paths=balls.map(()=>[]);
+    };
+    $('compare').onclick=()=>{
+      if(shot)return;
+      $('comparison').textContent=['legacy','coupled'].map(model=>{
+        const test=P.tableGeometry(g.mode),bs=structuredClone(balls),state={first:null,potted:[],offTable:[]};
+        configure(test);test.model=model;
+        P.strike(test,bs[0],...args(),$('layout').selectedIndex===2);
+        let n=0;
+        while(++n<36000 && P.step(test,bs,state)){}
+        return (model==='legacy'?'旧':'新')+' 母球 '+[bs[0].x,bs[0].y].map(Math.round)+' mm，进袋 '+state.potted.length+'，步数 '+n;
+      }).join(' / ');
+    };
     function reset() {
       g = P.tableGeometry($('mode').value);
+      defaults();
       const i = $('layout').selectedIndex;
       balls =
         i === 2
@@ -130,6 +178,7 @@
     function start() {
       if (shot) return;
       const [a, p, s, t] = args();
+      configure(g);
       preview = P.preview(g, balls, a, s, t, p, $('layout').selectedIndex === 2);
       shot = {
         first: null,

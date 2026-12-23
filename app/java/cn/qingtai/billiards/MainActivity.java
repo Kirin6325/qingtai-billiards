@@ -76,6 +76,8 @@ public final class MainActivity extends Activity {
         hotUpdates = new HotUpdates(this, updater.installedCode(), updater.installedVersion());
         configureWindow();
         web = new WebView(this);
+        web.setSoundEffectsEnabled(false);
+        web.addJavascriptInterface(new HapticManager(web, () -> foreground && web.hasWindowFocus()), "CueTouch");
         web.setBackgroundColor(BACKGROUND);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setUserAgentString(web.getSettings().getUserAgentString() + " QingtaiApk/" + updater.installedVersion());

@@ -5,8 +5,7 @@
   const STEP = 1 / HZ;
   const MAX_SPIN = 0.78;
   const GRAVITY = 9810;
-  const BALL_RESTITUTION = 0.94;
-  const BALL_FRICTION = 0.045;
+
   const COLORS = {
     0: '#f4f1da',
     1: '#e6ba37',
@@ -60,12 +59,12 @@
         return at(side * (half + radius * (1 - Math.cos(angle))), radius * Math.sin(angle));
       })
     );
-    const slate = Array.from({ length: 13 }, (_, i) => {
-      const u = (i - 6) / 6;
+    const slate = Array.from({ length: 25 }, (_, i) => {
+      const u = (i - 12) / 12;
       return at(lipHalf * u, spec.shelf + spec.lipCurve * u * u);
     });
-    const liner = Array.from({ length: 25 }, (_, i) => {
-      const angle = (Math.PI * i) / 24;
+    const liner = Array.from({ length: 49 }, (_, i) => {
+      const angle = (Math.PI * i) / 48;
       return at(rearHalf * Math.cos(angle), linerDepth + spec.depth * Math.sin(angle));
     });
     const rear = [slate.at(-1), ...liner, slate[0]];
@@ -137,6 +136,22 @@
     return t < 0.5 ? [s.x - x, s.y - y] : [s.u - x, s.v - y];
   }
 
+  function materials(mode) {
+    const pool = mode === 'pool';
+    const corner = pool
+      ? { width: 84, radius: 53, turn: Math.PI / 4, shelf: 26, lipCurve: 5, flare: 9, depth: 48 }
+      : { width: 83, radius: 57, turn: Math.PI / 4, shelf: 21, lipCurve: 4, flare: 7, depth: 44 };
+    const middle = pool
+      ? { width: 86, radius: 26, turn: Math.PI / 2, shelf: 13, lipCurve: 3, flare: 9, depth: 46 }
+      : { width: 87, radius: 30, turn: Math.PI / 2, shelf: 11, lipCurve: 3, flare: 7, depth: 44 };
+    const cushionTop = pool ? 42 : 39.5;
+    return {corner,middle,cushionTop,mass:pool ? .17:.142,inertiaRatio:.4,
+      spinFriction:.04,sliding:pool ? .19:.18,rolling:pool ? .018:.014,
+      cushion:pool ? .79:.81,cushionFriction:.19,speedLoss:.035,model:'coupled',
+      restitution:.94,ballFriction:.045,tipMass:.003,stiffness:8e7,
+      linerSlope:.52,linerFriction:.24,linerRestitution:.16,slateRestitution:.12};
+  }
+
   function tableGeometry(mode) {
     const pool = mode === 'pool';
     const w = pool ? 2540 : 3569;
@@ -145,13 +160,8 @@
     const baulk = pool ? w * 0.75 : w - 737;
     // Mouth widths and cushion-top heights are nominal GB/T 22751–2008 values in mm.
     // The arcs, lip and liner approximate the separate corner and middle pocket profiles.
-    const corner = pool
-      ? { width: 84, radius: 53, turn: Math.PI / 4, shelf: 26, lipCurve: 5, flare: 9, depth: 48 }
-      : { width: 83, radius: 57, turn: Math.PI / 4, shelf: 21, lipCurve: 4, flare: 7, depth: 44 };
-    const middle = pool
-      ? { width: 86, radius: 26, turn: Math.PI / 2, shelf: 13, lipCurve: 3, flare: 9, depth: 46 }
-      : { width: 87, radius: 30, turn: Math.PI / 2, shelf: 11, lipCurve: 3, flare: 7, depth: 44 };
-    const cushionTop = pool ? 42 : 39.5;
+    const settings = materials(mode);
+    const {corner,middle,cushionTop} = settings;
     const cornerTipY = -2 * corner.radius * Math.sin(corner.turn / 2) ** 2;
     const cornerTipX = cornerTipY + corner.width * Math.SQRT1_2;
     const cornerStart = cornerTipX + corner.radius * Math.sin(corner.turn);
@@ -223,8 +233,7 @@
       p.edges = p.drop.map((_, i) => primitive(p.slate, i, i + 1));
     }
     return {
-      mass: pool ? 0.17 : 0.142,
-      spinFriction: 0.04,
+      ...settings,
       surfaces: cushions.flatMap((c) => c.shapes),
       mode,
       w,
@@ -238,9 +247,6 @@
       rail: pool ? 110 : 120,
       cushionTop,
       cushionHeight: cushionTop - (pool ? 5.5 : 4),
-      sliding: pool ? 0.19 : 0.18,
-      rolling: pool ? 0.018 : 0.014,
-      cushion: pool ? 0.79 : 0.81
     };
   }
 
@@ -379,7 +385,7 @@
   function launchAngle(g, angle, side) {
     // Effective cue-end mass (kg), independent of table units.
     const face = Math.sqrt(1 - side * side);
-    return angle - Math.atan2(2.5 * side * face, 1 + g.mass / 0.003 + 2.5 * face * face);
+    return angle - Math.atan2(2.5 * side * face, 1 + g.mass / g.tipMass + 2.5 * face * face);
   }
 
   function strike(g, cue, angle, power, side, top, opening = false) {
@@ -530,7 +536,7 @@
   }
 
   function energy(g, b) {
-    return 0.5e-6 * g.mass * (b.vx ** 2 + b.vy ** 2 + b.vz ** 2 + 0.4 * g.r ** 2 * (b.wx ** 2 + b.wy ** 2 + b.wz ** 2));
+    return 0.5e-6 * g.mass * (b.vx ** 2 + b.vy ** 2 + b.vz ** 2 + g.inertiaRatio * g.r ** 2 * (b.wx ** 2 + b.wy ** 2 + b.wz ** 2));
   }
 
   // Search the *interior* minimum as well as the endpoint: a thin cut may
@@ -580,12 +586,51 @@
       // A flared liner under the rim. Project onto the inclined wall,
       // clamping at its upper edge rather than prescribing a bounce.
       const d = Math.hypot(dx, dy),
-        slope = 0.52;
+        slope = g.linerSlope;
       const h = Math.min(g.cushionTop - z, (slope * (d + slope * (g.cushionTop - z))) / (1 + slope * slope));
       const k = 1 + (slope * (g.cushionTop - z - h)) / Math.max(d, 1e-10);
       return [dx * k, dy * k, h];
     }
     return [dx, dy, kind === 'slate' ? Math.min(0, -z) : g.cushionHeight - z];
+  }
+
+  // The squared pair gap is quartic. Isolate the stationary points of
+  // its derivative, then bracket the earliest inward crossing.
+  function pairEntry(x,y,z,vx,vy,vz,ax,ay,az,d,end) {
+    const c0=x*x+y*y+z*z-d*d, c1=2*(x*vx+y*vy+z*vz);
+    const c2=vx*vx+vy*vy+vz*vz+x*ax+y*ay+z*az;
+    const c3=vx*ax+vy*ay+vz*az, c4=.25*(ax*ax+ay*ay+az*az);
+    if (c0<=1e-8 && c1 < -2e-7*d) return 0;
+    const gap=t=>Math.max(0,c0)+t*(c1+t*(c2+t*(c3+t*c4)));
+    const slope=t=>c1+t*(2*c2+t*(3*c3+t*4*c4));
+    const cuts=[0,end], disc=36*c3*c3-96*c4*c2;
+    if (c4 && disc>=0) {
+      for (const sign of [-1,1]) {
+        const t=(-6*c3+sign*Math.sqrt(disc))/(24*c4);
+        if (t>0 && t<end) cuts.push(t);
+      }
+      cuts.sort((a,b)=>a-b);
+    }
+    function root(fn,l,h) {
+      const up=fn(l)<0;
+      for(let i=0;i<52;i++){
+        const m=(l+h)/2;
+        if ((fn(m)<0)===up) l=m; else h=m;
+      }
+      return h;
+    }
+    let last=0;
+    for(let i=1;i<cuts.length;i++){
+      const l=cuts[i-1],h=cuts[i];
+      if (slope(l)*slope(h)<0) {
+        const t=root(slope,l,h);
+        if (gap(t)<-1e-9 && gap(last)>0) return root(gap,last,t);
+        last=t;
+      }
+      if (gap(h)<=0 && gap(last)>0) return root(gap,last,h);
+      last=h;
+    }
+    return Infinity;
   }
 
   function firstEvent(g, balls, phases, duration) {
@@ -625,12 +670,7 @@
           az = n.az - m.az;
         const approach = -(x * vx + y * vy + z * vz);
         if (approach <= 0 && x * ax + y * ay + z * az >= 0) continue;
-        const t = entry(
-          (t) => pos(x, vx, ax, t) ** 2 + pos(y, vy, ay, t) ** 2 + pos(z, vz, az, t) ** 2 - d * d,
-          limit,
-          approach / d,
-          true
-        );
+        const t = pairEntry(x,y,z,vx,vy,vz,ax,ay,az,d,limit);
         if (t <= limit) offer(t, 'ball', a, b, [pos(x, vx, ax, t), pos(y, vy, ay, t), pos(z, vz, az, t)]);
       }
       if (!m.reach) continue;
@@ -702,8 +742,8 @@
   // of the work. All edges read the same velocities before applying impulses.
   function compressCluster(g, contacts) {
     const r = g.r;
-    const stiffness = 8e7 * Math.sqrt(r / 28.575) * (0.17 / g.mass);
-    const maxSpeed = Math.max(...contacts.map((c) => c.goal)) / BALL_RESTITUTION;
+    const stiffness = g.stiffness * Math.sqrt(r / 28.575) * (0.17 / g.mass);
+    const maxSpeed = Math.max(...contacts.map((c) => c.goal)) / g.restitution;
     const dt = 0.000002 * Math.pow(5000 / maxSpeed, 0.2);
     for (const c of contacts) c.depth = 0;
     for (let k = 0; k < 900; k++) {
@@ -717,7 +757,7 @@
         c.depth += closing * dt;
         if (c.depth <= 0) continue;
         loaded = true;
-        const normal = dt * stiffness * c.depth ** 1.5 * (closing > 0 ? 1 : BALL_RESTITUTION ** 2);
+        const normal = dt * stiffness * c.depth ** 1.5 * (closing > 0 ? 1 : g.restitution ** 2);
         c.n += normal;
         const wx = (a.wx + b.wx) * r,
           wy = (a.wy + b.wy) * r,
@@ -726,7 +766,7 @@
         const ty = vy - closing * y + wz * x - wx * z;
         const tz = vz - closing * z + wx * y - wy * x;
         const slip = Math.hypot(tx, ty, tz);
-        const friction = slip ? Math.min(1 / 7, (BALL_FRICTION * normal) / slip) : 0;
+        const friction = slip ? Math.min(1 / 7, (g.ballFriction * normal) / slip) : 0;
         c.u = x * normal + tx * friction;
         c.v = y * normal + ty * friction;
         c.w = z * normal + tz * friction;
@@ -774,7 +814,7 @@
         const closing = (a.vx - b.vx) * x + (a.vy - b.vy) * y + (a.vz - b.vz) * z;
         if (closing < -1e-7) continue;
         active.add(b);
-        contacts.push({ a, b, x, y, z, goal: BALL_RESTITUTION * closing, n: 0, u: 0, v: 0, w: 0 });
+        contacts.push({ a, b, x, y, z, goal: g.restitution * closing, n: 0, u: 0, v: 0, w: 0 });
       }
     if (contacts.length < 2) return false;
     const total = () => Array.from(active).reduce((sum, b) => sum + energy(g, b), 0);
@@ -798,7 +838,7 @@
           let u = c.u - (vx - vn * x) / 7,
             v = c.v - (vy - vn * y) / 7,
             w = c.w - (vz - vn * z) / 7;
-          const scale = Math.min(1, (BALL_FRICTION * n) / (Math.hypot(u, v, w) || 1));
+          const scale = Math.min(1, (g.ballFriction * n) / (Math.hypot(u, v, w) || 1));
           u *= scale;
           v *= scale;
           w *= scale;
@@ -827,7 +867,10 @@
     for (const o of active) if (o.z === r && o.vz < 0 && !(o.over >= 0) && isCloth(g, o.x, o.y)) o.vz = 0;
     for (const { a, b, x, y, z, n } of contacts)
       if (n) {
-        if (shot.first === null && (a.id === 0 || b.id === 0)) shot.first = a.id === 0 ? b.id : a.id;
+        if (shot.first === null && (a.id === 0 || b.id === 0)) {
+          shot.first = a.id === 0 ? b.id : a.id;
+          shot.firstImpulse = n;
+        }
         shot.observe?.({
           type: 'ball',
           id: a.id,
@@ -843,6 +886,34 @@
           energy: total()
         });
       }
+    return true;
+  }
+
+  // Integrate normal impulse in compression and restitution phases. Each
+  // slice re-evaluates slip at both the elevated nose and cloth contact.
+  function cushionImpact(g,a,nx,ny,nz) {
+    const speed = a.vx*nx+a.vy*ny+a.vz*nz;
+    if (speed <= 0) return false;
+    const cor = g.cushion-g.speedLoss*Math.min(1,speed/5000);
+    const supported = a.z===g.r && a.over<0 && isCloth(g,a.x,a.y);
+    for (const load of [speed,speed*cor]) {
+      for (let i=0;i<12;i++) {
+        const normal=load/12;
+        const approach=a.vx*nx+a.vy*ny+a.vz*nz;
+        const tx=a.vx+g.r*(a.wy*nz-a.wz*ny)-nx*approach;
+        const ty=a.vy+g.r*(a.wz*nx-a.wx*nz)-ny*approach;
+        const tz=a.vz+g.r*(a.wx*ny-a.wy*nx)-nz*approach;
+        const f=Math.min(1/3.5,normal*g.cushionFriction/(Math.hypot(tx,ty,tz)||1));
+        a.vx-=normal*nx+f*tx;
+        a.vy-=normal*ny+f*ty;
+        a.vz-=normal*nz+f*tz;
+        const angular=f/(g.inertiaRatio*g.r);
+        a.wx+=angular*(nz*ty-ny*tz);
+        a.wy+=angular*(nx*tz-nz*tx);
+        a.wz+=angular*(ny*tx-nx*ty);
+        if (supported && a.vz<0) impact(g,a,null,0,0,-1,0,g.sliding);
+      }
+    }
     return true;
   }
 
@@ -862,13 +933,17 @@
     } else {
       const liner = type === 'liner',
         edge = type === 'slate';
-      const cor = b ? BALL_RESTITUTION : liner ? 0.16 : edge ? 0.12 : g.cushion;
-      const mu = b ? BALL_FRICTION : liner ? 0.24 : 0.19;
-      if (!impact(g, a, b, nx, ny, nz, cor, mu)) return;
+      const cor = b ? g.restitution : liner ? g.linerRestitution : edge ? g.slateRestitution : g.cushion;
+      const mu = b ? g.ballFriction : liner ? g.linerFriction : g.cushionFriction;
+      const impulse = b && Math.abs((a.vx-b.vx)*nx+(a.vy-b.vy)*ny+(a.vz-b.vz)*nz);
+      if (!b && !edge && !liner && g.model==='coupled') {
+        if (!cushionImpact(g,a,nx,ny,nz)) return;
+      } else if (!impact(g, a, b, nx, ny, nz, cor, mu)) return;
       for (const ball of b ? [a, b] : [a]) {
         if (ball.z === g.r && ball.vz < 0 && !(ball.over >= 0) && isCloth(g, ball.x, ball.y)) ball.vz = 0;
       }
       if (b && shot.first === null) {
+        if (a.id === 0 || b.id === 0) shot.firstImpulse = impulse;
         if (a.id === 0) shot.first = b.id;
         else if (b.id === 0) shot.first = a.id;
       } else if (!b && !edge && shot.first !== null) shot.railAfterContact = true;
@@ -959,7 +1034,7 @@
       phaseBuffers.set(balls, phases);
     }
     phases.length = balls.length;
-    let remaining = dt,
+    let recoveries = 0, remaining = dt,
       simultaneous = 0;
     while (remaining > 1e-12) {
       let horizon = remaining;
@@ -990,7 +1065,12 @@
         const epsilon = Math.min(remaining, 1e-9);
         for (const b of balls) if (!b.sunk) advance(g, b, phase(g, b), epsilon);
         remaining -= epsilon;
-        return null;
+        simultaneous = 0;
+        if (++recoveries >= 3) {
+          shot.timeDebt = remaining;
+          shot.maxDebt = Math.max(shot.maxDebt || 0,remaining);
+          return null;
+        }
       }
       if (stopAtContact && !balls[0].vx && !balls[0].vy && !balls[0].wx && !balls[0].wy) break;
     }
@@ -998,7 +1078,10 @@
   }
 
   function step(g, balls, shot) {
-    simulate(g, balls, shot, STEP);
+    const debt=shot.timeDebt || 0;
+    if (debt) shot.timeDebt=0;
+    simulate(g, balls, shot, STEP+debt);
+    if (shot.timeDebt) return true;
     return balls.some(
       (b) =>
         !b.sunk && (b.z !== g.r || b.vz || b.over >= 0 || Math.hypot(b.vx, b.vy, b.wx * g.r, b.wy * g.r) > 1e-7 || b.wz)
@@ -1143,7 +1226,8 @@
   }
 
   globalThis.CuePhysics = {
-    ENGINE: 2,
+    ENGINE: 3,
+    materials,
     energy,
     phase,
     HZ,
