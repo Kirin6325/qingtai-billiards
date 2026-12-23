@@ -30,7 +30,8 @@ for angle, result in zip([0,15,30,60,85],measured["samples"]):
     t=np.deg2rad(angle)
     a=np.array([[.5,.6,r],[2.,0.,0.],[0.,0.,18.]])
     b=np.array([[.5+2*r*np.cos(t),.6+2*r*np.sin(t),r],[0.,0.,0.],[0.,0.,0.]])
-    ref=np.array([rvw[1:].flatten() for rvw in _resolve_ball_ball(a,m,r,b,m,r,.045,.94)])
+    friction=.009951+.108*np.exp(-1.088*abs(18*r-2*np.sin(t)))
+    ref=np.array([rvw[1:].flatten() for rvw in _resolve_ball_ball(a,m,r,b,m,r,friction,.94)])
     print(angle,"degrees, max |dv|, |dw|",np.max(abs(ref-result)[:,:3]),np.max(abs(ref-result)[:,3:]))
     np.testing.assert_allclose(result,ref,atol=1e-9,rtol=0)
 for dt, result in zip([.1,.5,1.5,5.],measured["roll"]):

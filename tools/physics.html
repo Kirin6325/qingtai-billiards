@@ -67,6 +67,7 @@
       <option>切球</option>
       <option>中袋</option>
       <option>开球</option>
+      <option>正碰 · 球心距 40 cm</option>
     </select>
     <label>角度 ° <input id="angle" type="number" value="0" step=".01" /></label>
     <label>力度 % <input id="force" type="number" min="1" max="100" value="65" /></label>
@@ -81,6 +82,9 @@
     <label>库摩擦 <input id="cushionFriction" type="number" min="0" max=".4" step=".01"></label>
     <label>滑动 <input id="sliding" type="number" min=".01" max=".5" step=".01"></label>
     <label>滚阻 <input id="rolling" type="number" min=".001" max=".1" step=".001"></label>
+    <label>球间摩擦 <select id="throwModel"><option value="true">随滑速变化</option><option value="false">固定 0.045</option></select></label>
+    <label>杆重 kg <input id="cueMass" type="number" min=".35" max=".75" step=".01"></label>
+    <output id="strokeInfo"></output>
     <button id="saveScene">保存局面与参数</button><button id="loadScene">复现</button>
     <button id="defaults">恢复材料默认值</button><button id="compare">同局对照</button>
     <output id="comparison"></output>
@@ -120,12 +124,13 @@
       +$('side').value,
       +$('top').value
     ];
-    const keys=['cushion','cushionFriction','sliding','rolling'];
+    const keys=['cueMass','cushion','cushionFriction','sliding','rolling'];
     function defaults(){
       const m=P.materials(g.mode);
-      for(const k of [...keys,'model']) $(k).value=m[k];
+      for(const k of [...keys,'throwModel','model']) $(k).value=m[k];
     }
     function configure(target){
+      target.throwModel=$('throwModel').value==='true';
       target.model=$('model').value;
       for(const k of keys) target[k]=P.clamp(+$(k).value,+$(k).min,+$(k).max);
     }
@@ -133,7 +138,7 @@
     $('saveScene').onclick=()=>{
       if(shot) return;
       const fields={};
-      for(const k of [...keys,'model','mode','layout','angle','force','side','top']) fields[k]=$(k).value;
+      for(const k of [...keys,'throwModel','model','mode','layout','angle','force','side','top']) fields[k]=$(k).value;
       localStorage.setItem('cueScene',JSON.stringify({fields,balls}));
     };
     $('loadScene').onclick=()=>{
@@ -164,10 +169,12 @@
       balls =
         i === 2
           ? P.rack(g)
+          : i === 3 ? [P.ball(g,0,400,600), P.ball(g,1,800,600)]
           : i === 1
             ? [P.ball(g, 0, g.w / 2, 680), P.ball(g, 1, g.w / 2, 300)]
             : [P.ball(g, 0, g.w / 3, 600), P.ball(g, 1, g.w / 2, 625)];
       $('angle').value = i === 2 ? 180 : i === 1 ? -90 : 0;
+      $('strokeInfo').textContent='';
       events = [];
       paths = balls.map(() => []);
       preview = shot = drag = null;
@@ -190,6 +197,8 @@
         }
       };
       P.strike(g, balls[0], a, p, s, t, $('layout').selectedIndex === 2);
+      const cue=balls[0];
+      $('strokeInfo').textContent='初速 '+(Math.hypot(cue.vx,cue.vy)/1000).toFixed(3)+' m/s · 总动能 '+P.energy(g,cue).toFixed(3)+' J';
     }
     function step() {
       if (done) return;

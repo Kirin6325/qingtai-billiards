@@ -61,7 +61,10 @@ test('centered and near-centered full breaks distribute the impulse through the 
       if (sampled || e.type !== 'ball') return;
       sampled = true;
       assert.ok(e.energy <= e.before.energy);
-      assert.ok(Math.abs(balls.reduce((sum, b) => sum + b.vx, 0) - e.before.speed[0]) < 1e-6);
+      const [dx, dy, dz] = e.bedDelta;
+      assert.ok(Math.hypot(dx, dy) <= g.sliding * dz + 1e-9);
+      for (const [i,key] of ['vx','vy','vz'].entries())
+        assert.ok(Math.abs(balls.reduce((sum,b) => sum+b[key],0) - e.before.speed[i] - e.bedDelta[i]) < 1e-6);
     };
     let tick = 0;
     while (tick++ < 18 * P.HZ && P.step(g, balls, shot));
@@ -80,7 +83,7 @@ test('break power does not alter regular shots or snooker', () => {
         b = P.rack(g)[0];
       P.strike(g, a, 0, power, 0, 0, false);
       P.strike(g, b, 0, power, 0, 0, true);
-      assert.equal(a.vx, 100 + 5250 * Math.pow(power, 1.35));
+      assert.equal(a.vx, 60 + power * (1900 + 3390 * power));
       if (mode === 'snooker' || power <= 0.7) assert.deepEqual(a, b);
     }
   }

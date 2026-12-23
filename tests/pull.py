@@ -56,7 +56,9 @@ with sync_playwright() as p:
   a.evaluate("frame(t+100)")
   assert a.evaluate("hits.map(x=>x[1])")==([.2] if w==800 else [.21])
   angle,power,side,top,opening,speed=a.evaluate("hits[0]")
-  assert abs(speed-(100+5250*power**1.35))<1e-8 and angle!=3.141592653589793 and (side or top)
+  offset2=min(1,(side**2+top**2)/.78**2)*.25
+  expected=(60+1900*power+3390*power**2)/(1+offset2/(.4*(1+.17/.54)))
+  assert abs(speed-expected)<1e-8 and angle!=3.141592653589793 and (side or top)
   assert len([f for f in a.evaluate("feedback") if f[1]=="strike"])==1
   assert not errors, errors
   print(w,r,a.evaluate("feedback"))

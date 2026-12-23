@@ -148,7 +148,7 @@
     return {corner,middle,cushionTop,mass:pool ? .17:.142,inertiaRatio:.4,
       spinFriction:.04,sliding:pool ? .19:.18,rolling:pool ? .018:.014,
       cushion:pool ? .79:.81,cushionFriction:.19,speedLoss:.035,model:'coupled',
-      restitution:.94,ballFriction:.045,tipMass:.003,stiffness:8e7,
+      restitution:.94,ballFriction:.045,throwModel:true,cueMass:pool ? .54:.51,tipMass:.003,stiffness:8e7,
       linerSlope:.52,linerFriction:.24,linerRestitution:.16,slateRestitution:.12};
   }
 
@@ -396,8 +396,14 @@
     const scale = Math.max(1, Math.hypot(side, top) / MAX_SPIN);
     side /= scale;
     top /= scale;
-    const breakPower = opening && g.mode === 'pool' ? Math.max(0, (power - 0.7) / 0.3) : 0;
-    const speed = 100 + 5250 * Math.pow(power, 1.35) + 3650 * breakPower ** 2;
+    // The slider sets stroke speed. Inverse mass at the tip is
+    // 1/Mcue + 1/m + offset²/I. Normalize to a center hit in mm/s.
+    const p = clamp(power, 0, 1);
+    const boost = opening && g.mode === 'pool' ? Math.max(0, (p - .7) / .3) : 0;
+    const centeredSpeed = 60 + p * (1900 + 3390 * p) + 3650 * boost ** 2;
+    const centered = 1 + g.mass / g.cueMass;
+    const leverage = (side ** 2 + top ** 2) * tipScale ** 2 / g.inertiaRatio;
+    const speed = centeredSpeed * (centered / (centered + leverage));
     const adjustedAngle = launchAngle(g, angle, side);
     cue.vx = Math.cos(adjustedAngle) * speed;
     cue.vy = Math.sin(adjustedAngle) * speed;
@@ -496,8 +502,14 @@
   }
 
   // The normal points from a towards b, or towards the static surface when b is null.
+  // Alciatore throw fit (m/s). Freeze friction at the first loaded
+  // contact rather than recomputing it on every solver iteration.
+  function ballGrip(g, slip) {
+    return g.throwModel ? .009951 + .108 * Math.exp(-1.088 * slip / 1000) : g.ballFriction;
+  }
+
   // With unit ball mass, the inertia of a uniform sphere is 2r²/5.
-  function impact(g, a, b, nx, ny, nz, restitution, friction) {
+  function impact(g, a, b, nx, ny, nz, restitution, friction, reaction) {
     const wx = (a.wx + (b?.wx ?? 0)) * g.r;
     const wy = (a.wy + (b?.wy ?? 0)) * g.r;
     const wz = (a.wz + (b?.wz ?? 0)) * g.r;
@@ -512,6 +524,7 @@
     const ty = vy - approach * ny;
     const tz = vz - approach * nz;
     const slip = Math.hypot(tx, ty, tz);
+    if (b) friction = ballGrip(g, slip);
     const tangent = slip > 0 ? Math.min(1 / (3.5 * inverseMass), (friction * normal) / slip) : 0;
     const ix = nx * normal - tx * tangent;
     const iy = ny * normal - ty * tangent;
@@ -519,6 +532,11 @@
     const dwx = ((nz * iy - ny * iz) * 2.5) / g.r;
     const dwy = ((nx * iz - nz * ix) * 2.5) / g.r;
     const dwz = ((ny * ix - nx * iy) * 2.5) / g.r;
+    if (reaction) {
+      reaction[0] -= ix;
+      reaction[1] -= iy;
+      reaction[2] -= iz;
+    }
     a.vx -= ix;
     a.vy -= iy;
     a.vz -= iz;
@@ -771,7 +789,8 @@
         const ty = vy - closing * y + wz * x - wx * z;
         const tz = vz - closing * z + wx * y - wy * x;
         const slip = Math.hypot(tx, ty, tz);
-        const friction = slip ? Math.min(1 / 7, (g.ballFriction * normal) / slip) : 0;
+        c.mu ??= ballGrip(g, slip);
+        const friction = slip ? Math.min(1 / 7, (c.mu * normal) / slip) : 0;
         c.u = x * normal + tx * friction;
         c.v = y * normal + ty * friction;
         c.w = z * normal + tz * friction;
@@ -843,7 +862,8 @@
           let u = c.u - (vx - vn * x) / 7,
             v = c.v - (vy - vn * y) / 7,
             w = c.w - (vz - vn * z) / 7;
-          const scale = Math.min(1, (g.ballFriction * n) / (Math.hypot(u, v, w) || 1));
+          c.mu ??= ballGrip(g, Math.hypot(vx - vn*x, vy - vn*y, vz - vn*z));
+          const scale = Math.min(1, (c.mu * n) / (Math.hypot(u, v, w) || 1));
           u *= scale;
           v *= scale;
           w *= scale;
@@ -869,7 +889,8 @@
         }
         if (residual < 1e-10) break;
       }
-    for (const o of active) if (o.z === r && o.vz < 0 && !(o.over >= 0) && isCloth(g, o.x, o.y)) o.vz = 0;
+    const bedDelta = shot.observe && [0, 0, 0]; // support impulse / ball mass
+    for (const o of active) supportImpact(g, o, bedDelta);
     for (const { a, b, x, y, z, n } of contacts)
       if (n) {
         if (shot.first === null && (a.id === 0 || b.id === 0)) {
@@ -888,6 +909,7 @@
           nz: z,
           before: { energy: initial, speed: a === event.a ? before : undefined },
           speed: [a.vx, a.vy, a.vz],
+          bedDelta,
           energy: total()
         });
       }
@@ -901,9 +923,11 @@
     if (speed <= 0) return false;
     const cor = g.cushion-g.speedLoss*Math.min(1,speed/5000);
     const supported = a.z===g.r && a.over<0 && isCloth(g,a.x,a.y);
+    // Finer slip reversal resolution for fast banks.
+    const slices = clamp(Math.ceil(speed / 100), 12, 64);
     for (const load of [speed,speed*cor]) {
-      for (let i=0;i<12;i++) {
-        const normal=load/12;
+      for (let i=0;i<slices;i++) {
+        const normal=load/slices;
         const approach=a.vx*nx+a.vy*ny+a.vz*nz;
         const tx=a.vx+g.r*(a.wy*nz-a.wz*ny)-nx*approach;
         const ty=a.vy+g.r*(a.wz*nx-a.wx*nz)-ny*approach;
@@ -922,18 +946,25 @@
     return true;
   }
 
+  // The bed resists downward impulses with both support and friction.
+  function supportImpact(g, b, reaction) {
+    if (b.z === g.r && b.vz < 0 && b.over < 0 && isCloth(g, b.x, b.y))
+      impact(g, b, null, 0, 0, -1, 0, g.sliding, reaction);
+  }
+
   function resolve(g, e, shot) {
     const { type, a, b, normal, pocket } = e;
     const length = Math.hypot(...normal);
     if (!length) return;
     const [nx, ny, nz] = normal.map((v) => v / length);
+    const bedDelta = shot.observe && b && [0, 0, 0];
     const before = shot.observe && { speed: [a.vx, a.vy, a.vz], energy: energy(g, a) + (b ? energy(g, b) : 0) };
     if (type === 'lip') {
       // At zero speed the support reaction can still balance gravity.
       if (a.vx * nx + a.vy * ny > 1e-7) a.over = pocket.index;
     } else if (type === 'bed') {
       a.z = g.r;
-      a.vz = a.vz < -180 ? -a.vz * 0.18 : 0;
+      impact(g, a, null, 0, 0, -1, a.vz < -180 ? .18 : 0, g.sliding);
       a.over = -1;
     } else {
       const liner = type === 'liner',
@@ -944,9 +975,8 @@
       if (!b && !edge && !liner && g.model==='coupled') {
         if (!cushionImpact(g,a,nx,ny,nz)) return;
       } else if (!impact(g, a, b, nx, ny, nz, cor, mu)) return;
-      for (const ball of b ? [a, b] : [a]) {
-        if (ball.z === g.r && ball.vz < 0 && !(ball.over >= 0) && isCloth(g, ball.x, ball.y)) ball.vz = 0;
-      }
+      supportImpact(g, a, bedDelta);
+      if (b) supportImpact(g, b, bedDelta);
       if (b && shot.first === null) {
         if (a.id === 0 || b.id === 0) shot.firstImpulse = impulse;
         if (a.id === 0) shot.first = b.id;
@@ -958,6 +988,7 @@
         type,
         id: a.id,
         other: b?.id,
+        bedDelta,
         x: a.x,
         y: a.y,
         z: a.z,
