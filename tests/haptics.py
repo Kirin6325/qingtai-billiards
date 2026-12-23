@@ -27,6 +27,9 @@ with sync_playwright() as pw:
             return n<4;
           }
         }""",case)
+        if case=='continue':
+            a.click('#spin',position=dict(x=20,y=12))
+            assert a.evaluate("spin.style.getPropertyValue('--spin-y')!=='50%'")
         r=a.locator('#power').bounding_box()
         x,y=r['x']+10,r['y']+4
         a.mouse.move(x,y);a.mouse.down();a.mouse.move(x,y+r['height']*.5625)
@@ -43,6 +46,8 @@ with sync_playwright() as pw:
                   'foul':['strike','turn'],'thin':['strike','turn'],'timeout':['turn'],
                   'cancel':[],'hidden':['strike'],'no-motor':[]}
         assert result==expected[case],(case,result)
+        if case=='continue':
+            assert a.evaluate("state.aim.top===0 && state.aim.side===0")
         print(case,result)
         a.close()
     b.close()

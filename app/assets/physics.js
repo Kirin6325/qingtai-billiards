@@ -382,7 +382,11 @@
     Object.assign(target, ball(g, target.id, x, y));
   }
 
+  // Map the full selector range to an effective tip offset of half a radius.
+  const tipScale = 0.5 / MAX_SPIN;
+
   function launchAngle(g, angle, side) {
+    side *= tipScale;
     // Effective cue-end mass (kg), independent of table units.
     const face = Math.sqrt(1 - side * side);
     return angle - Math.atan2(2.5 * side * face, 1 + g.mass / g.tipMass + 2.5 * face * face);
@@ -397,9 +401,10 @@
     const adjustedAngle = launchAngle(g, angle, side);
     cue.vx = Math.cos(adjustedAngle) * speed;
     cue.vy = Math.sin(adjustedAngle) * speed;
-    cue.wx = (-cue.vy * top * 2.5) / g.r;
-    cue.wy = (cue.vx * top * 2.5) / g.r;
-    cue.wz = (-speed * side * 2.5) / g.r;
+    const angularGain = tipScale / (g.inertiaRatio * g.r);
+    cue.wx = -cue.vy * top * angularGain;
+    cue.wy = cue.vx * top * angularGain;
+    cue.wz = -speed * side * angularGain;
   }
 
   // mm, s, radians. Constant acceleration up to the first change of constraint.

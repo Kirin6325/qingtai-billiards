@@ -22,8 +22,10 @@
   const pauseCooldown = 30_000;
   const aimInterval = 50;
   const wireVersion = '3/' + P.ENGINE + '/0.11.0';
-  let frameInterval = 34, jitter=0, rtt=0, lastArrival=0, remoteTick=0, liveSocket, retryAt=0;
-  let contacts=[], remoteContacts=[], span=0, lastPing=0, lastPong=0;
+  let frameInterval = 34, jitter=0, rtt=0, lastArrival=0, liveSocket, retryAt=0;
+  const motionFrames = [];
+  let playTick = 0, playbackTime = 0, bufferMs = 60;
+  let contacts=[], lastPing=0, lastPong=0;
   function closeStream() {
     const old=liveSocket;
     liveSocket=null;
@@ -137,8 +139,7 @@
   let frameNumber = -1;
   let lastFrame = 0;
   let remoteReady = false;
-  let arrivalTime = 0;
-  let priorPositions = null;
+
   let emergency = false;
   let emergencyUntil = 0;
   let pauseVersion = 0;
@@ -425,7 +426,7 @@
     shot = null;
     remoteMoving = false;
     accumulator = 0;
-    priorPositions = null;
+    motionFrames.length = 0;
     remoteAim = null;
     emergency = false;
     rematchInviter = null;
@@ -443,17 +444,24 @@
     publish();
   }
 
+  function roundPosition(value) { return Math.round(value * 100) / 100; }
+
   function publish() {
     if (session !== 'host' || !native) return;
     if (meter) frames++;
     lastPublication = performance.now();
     publishedAim = currentRoomAim();
+    // Keep enough collision history for missed snapshots, not the entire break.
+    while (contacts.length && contacts[0][0] < tick - P.HZ / 4) contacts.shift();
+    while (events.length && lastPublication - events[0].time > 180) events.shift();
     native.publish(JSON.stringify({v: wireVersion, frame: ++lastFrame, matchId, tick, contacts, time:lastPublication, shooterId, events, revision, round, shotId, rematchInviter, roomEnding, mode, rules, moving: Boolean(shot),
       emergency, pauseVersion, clockRemaining: remainingTime(lastPublication), clockRunning: deadline !== null,
       pauseCooldown: Math.max(0, emergencyUntil - lastPublication),
       aim: publishedAim ? {angle: publishedAim.angle, side: publishedAim.side, top: publishedAim.top ?? 0, power: publishedAim.power} : null,
-      balls: balls.map(b => [b.id, b.x, b.y, 0, b.sunk, b.z, b.pocket,
-        b.orientation.map(value => Math.round(value * 10000) / 10000), Math.round(Math.hypot(b.wx, b.wy, b.wz)), b.vx,b.vy,b.vz,b.wx,b.wy,b.wz])}));
+      balls: balls.map(b => [b.id, shot ? roundPosition(b.x) : b.x, shot ? roundPosition(b.y) : b.y,
+        0, b.sunk, shot ? roundPosition(b.z) : b.z, b.pocket,
+        b.orientation.map(value => Math.round(value * 10000) / 10000), Math.round(Math.hypot(b.wx, b.wy, b.wz)),
+        Math.round(b.vx), Math.round(b.vy), Math.round(b.vz), Math.round(b.wx), Math.round(b.wy), Math.round(b.wz)])}));
   }
 
   function receiveFrame(frame) {
@@ -464,7 +472,8 @@
     if (frameNumber >= frame.frame || !Array.isArray(frame.balls)) return;
     if (remoteReady && frame.matchId!==matchId) return;
     const oldTurn = rules.turn;
-    const updatingMotion = remoteMoving && frame.moving && frame.revision===revision && frame.pauseVersion===pauseVersion;
+    const updatingMotion = remoteReady && remoteMoving && frame.moving && frame.revision===revision &&
+      frame.pauseVersion===pauseVersion && frame.shotId===shotId && frame.round===round;
     const sameTable = frame.mode === mode;
     const nextRound = frame.round ?? 0;
     const sameRound = nextRound === round && matchId===frame.matchId;
@@ -479,13 +488,19 @@
     }
     const now = performance.now();
     clockRemaining = Number.isFinite(frame.clockRemaining) ? frame.clockRemaining : shotDuration;
-    deadline = frame.clockRunning ? now + clockRemaining : null;
-    emergencyUntil = now + (frame.pauseCooldown ?? 0);
+    // A delayed aim packet must never restart a second we already counted down.
+    const sameClock = remoteReady && sameRound && frame.pauseVersion === pauseVersion;
+    const due = now + clockRemaining;
+    deadline = frame.clockRunning ?
+      (sameClock && frame.revision === revision && deadline !== null ? Math.min(deadline, due) : due) : null;
+    const cooldownEnd = now + (frame.pauseCooldown ?? 0);
+    emergencyUntil = sameClock ? Math.min(emergencyUntil, cooldownEnd) : cooldownEnd;
     const aim = validAim(frame.aim) ? frame.aim : null;
     if (!sameAim(aim, remoteAim)) dirty = true;
     remoteAim = aim;
     if (sameTable && sameRound && frame.revision === revision && frame.pauseVersion === pauseVersion && remoteReady && !remoteMoving && !frame.moving) return;
     if (!updatingMotion) cancelPull();
+    const newShot = shotId !== frame.shotId;
     revision = frame.revision;
     round = nextRound;
     shotId = frame.shotId;
@@ -495,29 +510,21 @@
     pauseVersion = frame.pauseVersion;
     mode = frame.mode;
     if (!sameTable) geometry = P.tableGeometry(mode);
-    priorPositions = sameTable && sameRound && frame.moving && remoteMoving && now-arrivalTime<160 ? balls : null;
-    if (priorPositions) {
-      const delta=now-arrivalTime;
-      jitter=.8*jitter+.2*Math.abs(delta-frameInterval);
-      frameInterval=P.clamp(.75*frameInterval+.25*delta,17,80);
-    }
-    span=frame.tick-remoteTick;
-    remoteContacts=priorPositions ? frame.contacts.filter(c=>c[0]>remoteTick) : [];
-    remoteTick=frame.tick;
-    arrivalTime = now;
+    if (!updatingMotion || emergency) motionFrames.length = 0;
     const oldBalls=balls;
     balls = frame.balls.map(([id, x, y, rotation, sunk, z = geometry.r, pocket = -1, orientation, spinSpeed = 0,vx,vy,vz,wx,wy,wz]) => ({vx,vy,vz,wx,wy,wz,id, x, y, z, pocket, sunk,
       orientation: Array.isArray(orientation) && orientation.length === 4 && orientation.every(Number.isFinite)
         ? P.normalizeOrientation(orientation) : [0, 0, Math.sin(rotation / 2 || 0), Math.cos(rotation / 2 || 0)], spinSpeed}));
     rules = frame.rules;
     remoteMoving = frame.moving;
+    if (remoteMoving && !emergency) bufferMotion(frame, now);
     remoteReady = true;
     if (screen !== 'game') showScreen('game');
     if (!sameRound) {
       placementDrag = null;
       aimAtStart();
     }
-    if (!sameRound || !sameTable || oldTurn !== rules.turn) setSpin(0, 0);
+    if (!sameRound || !sameTable || oldTurn !== rules.turn || newShot) setSpin(0, 0);
     dirty = true;
     if (!updatingMotion || balls.some((b,i)=>b.sunk!==oldBalls[i]?.sunk)) showStatus();
   }
@@ -556,10 +563,10 @@
       shot = R.begin(rules, balls, mode);
       if (session==='host') shot.observe=e=>{
         if (e.type==='out' || e.type==='drop') return;
-        contacts.push([tick,e.id,e.x,e.y,e.z]);
+        contacts.push([tick,e.id,roundPosition(e.x),roundPosition(e.y),roundPosition(e.z)]);
         if (e.other!==undefined) {
           const b=balls.find(b=>b.id===e.other);
-          if (b) contacts.push([tick,b.id,b.x,b.y,b.z]);
+          if (b) contacts.push([tick,b.id,roundPosition(b.x),roundPosition(b.y),roundPosition(b.z)]);
         }
         if (contacts.length>40) contacts.splice(0,contacts.length-40);
       };
@@ -628,7 +635,8 @@
     sendingAim = true;
     lastAimRequest = now;
     try {
-      if (streamActive() && liveSocket.bufferedAmount<4096) {
+      if (streamActive()) {
+        if (liveSocket.bufferedAmount >= 1024) return;
         liveSocket.send(JSON.stringify(aim));
         lastGuestAim=aim;
         return;
@@ -684,13 +692,51 @@
     previewTimer=setTimeout(batch,55);
   }
 
-  function interpolateBall(b,i,u) {
-    const prev=priorPositions[i];
-    if (b.sunk || prev.sunk || b.id!==prev.id || span<=0) return b;
+  // Use the host simulation clock for spacing. Arrivals may be batched by a hotspot.
+  function bufferMotion(frame, now) {
+    const last = motionFrames.at(-1);
+    if (!last || now - last.arrival > 350 || frame.tick < last.tick) {
+      motionFrames.length = 0;
+      playTick = frame.tick;
+      playbackTime = now + bufferMs;
+    } else {
+      if (frame.tick === last.tick) return;
+      const interval = (frame.tick - last.tick) * 1000 / P.HZ;
+      const error = Math.abs(now - last.arrival - interval);
+      jitter = .85 * jitter + .15 * Math.min(error, 120);
+      frameInterval = .8 * frameInterval + .2 * P.clamp(interval, 16, 80);
+      bufferMs = P.clamp(frameInterval * 1.6 + jitter * 1.8, 45, 145);
+    }
+    const collisions = frame.contacts.filter(c => last && c[0] > last.tick);
+    motionFrames.push({tick:frame.tick, arrival:now, balls, collisions});
+    if (motionFrames.length > 12) motionFrames.shift();
+  }
+
+  function sampleMotion(now) {
+    if (!motionFrames.length) return balls;
+    const newest = motionFrames.at(-1);
+    if (now > playbackTime) {
+      const ahead = (newest.tick - playTick) * 1000 / P.HZ;
+      const rate = P.clamp(1 + (ahead - bufferMs) / 350, .85, 1.15);
+      playTick = Math.min(newest.tick, playTick + (now - playbackTime) * P.HZ / 1000 * rate);
+      playbackTime = now;
+    }
+    playTick = Math.max(playTick, motionFrames[0].tick, newest.tick - .22 * P.HZ);
+    while (motionFrames.length > 1 && motionFrames[1].tick <= playTick) motionFrames.shift();
+    const [left, right] = motionFrames;
+    if (!right || playTick === left.tick) return left.balls;
+    const span = right.tick - left.tick;
+    const u = (playTick - left.tick) / span;
+    return right.balls.map((b,i) => interpolateBall(b,left.balls[i],u,span,right));
+  }
+
+  function interpolateBall(b,prev,u,span,frame) {
+    if (prev.sunk || b.id!==prev.id || span<=0) return b;
+    if (b.sunk) return prev;
     let from=0,to=1,left=prev,right=b;
-    for (const [t,id,x,y,z] of remoteContacts) {
+    for (const [t,id,x,y,z] of frame.collisions) {
       if (id!==b.id) continue;
-      const f=(t-remoteTick+span)/span;
+      const f=(t-frame.tick+span)/span;
       if (f<=u) {from=f;left={x,y,z};}
       else {to=f;right={x,y,z};break;}
     }
@@ -717,7 +763,7 @@
     const elapsed = Math.max(0, (now - previousTime) / 1000);
     previousTime = now;
     syncClock(now);
-    drawClock(now);
+    drawClock(performance.now());
     const frozen = emergency || (room.open && !networkSession());
     if (shot && !frozen) {
       const started = meter && performance.now();
@@ -750,7 +796,7 @@
           deadline = null;
           syncClock(now);
           changeTurn(oldTurn);
-          if (oldTurn !== rules.turn) setSpin(0, 0);
+          setSpin(0, 0);
           revision++;
           showStatus();
           publish();
@@ -767,10 +813,9 @@
     if (screen === 'game' && (dirty || remoteMoving || follow)) {
       const aim = follow ? {...follow,fade:(now-follow.start)/65} : stroke || displayedAim();
       const guide = aim ? {...aim, isLegal: id => session === 'practice' || R.firstBallLegal(rules, balls, mode, id)} : null;
-      const interpolation = P.clamp((now - arrivalTime) / Math.min(90,frameInterval+jitter*.25), 0, 1);
       const area = controlsAllowed() ? placementArea() : null;
       const shownBalls = placementDrag?.revision === revision && area ? [placementDrag.cue, ...balls.slice(1)]
-        : remoteMoving && priorPositions ? balls.map((b,i)=>interpolateBall(b,i,interpolation)) : balls;
+        : remoteMoving ? sampleMotion(now) : balls;
       predict(aim);
       const submitted=meter && performance.now();
       view.draw(geometry, shownBalls, guide, area, prediction);
@@ -788,7 +833,7 @@
         '间隔均值/P95/P99 '+fmt(intervals.reduce((s,x)=>s+x,0)/Math.max(1,intervals.length))+'/'+pct(.95)+'/'+pct(.99)+' ms',
         '物理/提交/GPU '+mean(cpu)+'/'+mean(renderMs)+'/'+(view.gpuMs?.toFixed(2)??'—')+' ms',
         mean(stepCount)+' 步/帧 积压 '+fmt(Math.max(0,accumulator)*1000/P.HZ)+' ms 退化 '+degeneracies,
-        (frames/dt).toFixed(1)+' Hz LAN RTT '+fmt(rtt)+' ms 缓冲 '+fmt(Math.min(90,frameInterval+jitter*.25))+' ms',
+        (frames/dt).toFixed(1)+' Hz LAN RTT '+fmt(rtt)+' ms 缓冲 '+fmt(bufferMs)+' ms',
         '屏幕 '+(window.CueTouch?.refreshRate?.()||'—')+' Hz'].join(' · ');
       intervals.length=0;
       renderMs=stepCount=0;
@@ -1005,6 +1050,7 @@
   for (const type of ['blur','pagehide','orientationchange','resize']) window.addEventListener(type,interrupt);
   document.addEventListener('visibilitychange',()=>{
     lastArrival=0;
+    motionFrames.length=0;
     previewKeyReset();
     interrupt();
   });

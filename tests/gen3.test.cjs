@@ -24,3 +24,25 @@ test('10000 seeded spinning bank shots, normal to grazing incidence',()=>{
   }
   assert.ok(contacts>=10000);
 });
+
+test('centered hit transfers speed and the spin selector limits the effective tip offset', () => {
+  for (const mode of ['pool', 'snooker']) {
+    const g = P.tableGeometry(mode);
+    const cue = P.ball(g, 0, 400, 600);
+    const object = P.ball(g, 1, 800, 600);
+    const balls = [cue, object];
+    const shot = {first: null, potted: [], offTable: []};
+    P.strike(g, cue, 0, .5, 0, 0);
+    for (let tick = 0; tick < P.HZ && shot.first === null; tick++) P.step(g, balls, shot);
+    assert.equal(shot.first, 1);
+    assert.ok(object.vx > 20 * Math.abs(cue.vx));
+    for (const [side, top] of [[0, .78], [0, -.78], [.6, .6]]) {
+      const ball = P.ball(g, 0, 400, 600);
+      P.strike(g, ball, 0, .5, side, top);
+      const speed = Math.hypot(ball.vx, ball.vy);
+      const surfaceSpeed = g.r * Math.hypot(ball.wx, ball.wy, ball.wz);
+      assert.ok(Math.abs(surfaceSpeed / speed - 1.25) < 1e-10);
+      assert.ok(Math.sign(ball.wy) === Math.sign(top));
+    }
+  }
+});
