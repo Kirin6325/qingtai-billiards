@@ -305,13 +305,7 @@
   }
 
   let lastGuide;
-  function drawAim(ctx, g, balls, {angle, power, side, isLegal, gap, fade, x, y}) {
-    if (fade !== undefined) {
-      ctx.save();
-      ctx.globalAlpha = 1 - fade;
-      drawStick(ctx,g,{x,y},angle,-36*fade);
-      return;
-    }
+  function drawAim(ctx, g, balls, {angle, side, isLegal}) {
     const cue = balls[0];
     const key = [angle,side,...balls.map(b=>[b.id,b.x,b.y,b.z,b.sunk].join(','))].join('|');
     if (g !== lastGuide?.g || key !== lastGuide.key) {
@@ -361,9 +355,15 @@
       }
       ctx.stroke();
     }
-    drawStick(ctx,g,cue,angle,gap ?? 19 + power * 140);
+    ctx.restore();
   }
-  function drawStick(ctx,g,cue,angle,gap) {
+
+  function drawStick(ctx, g, ball, aim) {
+    const {angle, power, fade} = aim;
+    const cue = fade === undefined ? ball : aim;
+    const gap = fade === undefined ? (aim.gap ?? 19 + power * 140) : -36 * fade;
+    ctx.save();
+    if (fade !== undefined) ctx.globalAlpha = 1 - fade;
     ctx.translate(cue.x, cue.y);
     ctx.rotate(angle);
     const tip = -g.r - 3 - gap;
@@ -387,7 +387,7 @@
   function spheres(canvas, invalidate) {
     if (!canvas.closest('.table-stage') || new URLSearchParams(location.search).get('renderer') === 'canvas') return null;
     const overlay = document.createElement('canvas');
-    overlay.style.pointerEvents = 'none';
+    // Keep WebGL offscreen. The WebView presents one complete 2D frame.
     const gl = overlay.getContext('webgl2',{alpha:true,antialias:false,depth:false});
     if (!gl) return null;
     function shader(type,source) {
@@ -473,7 +473,6 @@
     let query, gpuMs;
     if (gl.getError() !== gl.NO_ERROR) return null;
     overlay.addEventListener('webglcontextlost',invalidate);
-    canvas.after(overlay);
     return {overlay,get gpuMs(){return gpuMs;},draw(g,balls,t,d) {
       if (gl.isContextLost()) throw Error('context lost');
       if (canvas.width!==overlay.width || canvas.height!==overlay.height) {
@@ -510,7 +509,6 @@
   function createView(canvas) {
     let gpu;
     function fallback() {
-      gpu?.overlay.remove();
       gpu=null;
       canvas.dataset.renderer='canvas';
       canvas.dispatchEvent(new Event('rendererchange'));
@@ -519,7 +517,22 @@
     canvas.dataset.renderer=gpu?'webgl2':'canvas';
     const layer = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
-    const bg = layer.getContext('2d');
+    // Keep the infrequently rebuilt table cache independent of GPU texture eviction.
+    const bg = layer.getContext('2d', {willReadFrequently: true});
+    let cached = false;
+    let checkFrame = true;
+    let wasAiming = false;
+    function invalidateTable() {
+      cached = false;
+      geometry = null;
+      canvas.dispatchEvent(new Event('rendererchange'));
+    }
+    layer.addEventListener('contextlost', invalidateTable);
+    layer.addEventListener('contextrestored', invalidateTable);
+    canvas.addEventListener('contextrestored', invalidateTable);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) invalidateTable();
+    });
     const ballPainter = createBallPainter();
     let geometry, transform, cssWidth, cssHeight, density;
 
@@ -536,16 +549,40 @@
       canvas.height = layer.height = Math.max(1, Math.round(height * density));
       const scale = Math.max(.0001, Math.min((width - 14) / (g.w + 2 * g.rail), (height - 14) / (g.h + 2 * g.rail)));
       transform = {scale, x: (width - g.w * scale) / 2, y: (height - g.h * scale) / 2};
-      bg.setTransform(density * scale, 0, 0, density * scale, density * transform.x, density * transform.y);
-      drawTable(bg, g);
+      cached = false;
+      checkFrame = true;
+      if (width && height && bg && !bg.isContextLost?.()) {
+        bg.setTransform(density * scale, 0, 0, density * scale, density * transform.x, density * transform.y);
+        drawTable(bg, g);
+        cached = true;
+      }
     }
 
     function draw(g, balls, aim, placement, prediction) {
       layout(g);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(layer, 0, 0);
+      // A driver may silently discard a backing store as play switches to motion.
+      const aiming = Boolean(aim && aim.fade === undefined);
+      if (aiming !== wasAiming) checkFrame = true;
+      wasAiming = aiming;
+      if (cached) {
+        try {
+          ctx.drawImage(layer, 0, 0);
+          // Sample on rebuild and aim transitions, before adding any balls.
+          if (checkFrame) {
+            const [red, green, blue, alpha] = ctx.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data;
+            cached = alpha === 255 && green > red && green > blue;
+            checkFrame = false;
+          }
+        } catch (_) { cached = false; }
+      }
       ctx.setTransform(density * transform.scale, 0, 0, density * transform.scale, density * transform.x, density * transform.y);
+      if (!cached) {
+        ctx.save();
+        drawTable(ctx, g);
+        ctx.restore();
+      }
       if (placement && !balls[0].sunk) {
         ctx.fillStyle = '#dcffb41c';
         if (placement === 'break') ctx.fillRect(g.baulk, g.r, g.w - g.r - g.baulk, g.h - 2 * g.r);
@@ -560,7 +597,7 @@
         ctx.strokeStyle = '#edffc1';
         ctx.stroke();
       }
-      if (aim && !balls[0].sunk) drawAim(ctx, g, balls, aim);
+      if (aiming && !balls[0].sunk) drawAim(ctx, g, balls, aim);
       if (prediction) {
         ctx.save();
         ctx.lineWidth=5;
@@ -580,10 +617,24 @@
       for (const b of balls) ballPainter.drawShadow(ctx, g, b);
       const elevated = balls.some(b => !b.sunk && b.z > g.r + .01);
       const drawOrder = elevated ? balls.slice().sort((a, b) => a.z - b.z) : balls;
+      const pixelScale = density * transform.scale;
       if (gpu) {
-        try { gpu.draw(g,drawOrder,transform,density); } catch (_) { fallback(); }
+        try {
+          gpu.draw(g, drawOrder, transform, density);
+          for (const b of drawOrder) {
+            if (b.pocket >= 0 || b.z < 0) ballPainter.draw(ctx, g, b, pixelScale);
+          }
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          try { ctx.drawImage(gpu.overlay, 0, 0); }
+          finally { ctx.restore(); }
+        } catch (_) { fallback(); }
       }
-      for (const b of drawOrder) if (!gpu || b.pocket>=0 || b.z<0) ballPainter.draw(ctx, g, b, density * transform.scale);
+      if (!gpu) {
+        for (const b of drawOrder) ballPainter.draw(ctx, g, b, pixelScale);
+      }
+      // The shaft passes above intervening balls, including during follow-through.
+      if (aim && !balls[0].sunk) drawStick(ctx, g, balls[0], aim);
     }
 
     function point(event, g) {

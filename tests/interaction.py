@@ -11,8 +11,9 @@ with sync_playwright() as pw:
         a.add_init_script("""window.h=[]; window.CueTouch={haptic:(...args)=>h.push(args)};
         window.strikes=[]; window.previews=[];
         const orig=HTMLCanvasElement.prototype.getContext;
-        if(location.search.includes('exception'))HTMLCanvasElement.prototype.getContext=function(k,...args){
-          if(k==='webgl2')throw Error('no gpu'); return orig.call(this,k,...args)
+        HTMLCanvasElement.prototype.getContext=function(k,...args){
+          if(k==='webgl2')window.ballCanvas=this;
+          if(k==='webgl2' && location.search.includes('exception'))throw Error('no gpu'); return orig.call(this,k,...args)
         }
         if(location.search.includes('compile')) WebGL2RenderingContext.prototype.getShaderParameter=()=>false;
         Object.defineProperty(window,'createCueView',{set:f=>window.make=c=>{
@@ -35,7 +36,7 @@ with sync_playwright() as pw:
             session.send("Input.dispatchTouchEvent",{"type":"touch"+kind,"touchPoints":[dict(id=i,x=x+10*i,y=y+v*r["height"]) for i,v in enumerate(values)]})
         assert a.get_attribute("#table","data-renderer")==("webgl2" if renderer=="webgl2" else "canvas")
         if renderer=="webgl2":
-            a.evaluate("document.querySelector('.table-stage canvas+canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")
+            a.evaluate("ballCanvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")
             a.wait_for_function("table.dataset.renderer==='canvas'")
         for event in ['pointercancel','lostpointercapture','blur','orientationchange','visibilitychange','pause']:
             a.mouse.move(x,y);a.mouse.down();a.mouse.move(x,y+.7*r['height'])
